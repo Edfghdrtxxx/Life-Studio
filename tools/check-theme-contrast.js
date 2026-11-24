@@ -21,7 +21,8 @@
       row measures Euclidean RGB distance; the muted accents that made
       the sweep invisible measured 25-54).
 
-   The six named themes (paper, sage, nordic, midnight, aurora, rose) are
+   The seven named themes (paper, sage, nordic, midnight, aurora, rose,
+   star-chart) are
    GATED: any miss exits nonzero. :root and dark are reference palettes
    printed for comparison; a known miss there is reported, not failed
    (e.g. white-on-coral --on-accent is a documented exception, 3.28:1).
@@ -164,6 +165,7 @@ const THEMES = [
   { key: 'midnight', name: 'midnight', gated: true },
   { key: 'aurora', name: 'aurora', gated: true },
   { key: 'rose', name: 'rose', gated: true },
+  { key: 'star-chart', name: 'star-chart', gated: true },
 ];
 
 /* ---- run --------------------------------------------------------------- */

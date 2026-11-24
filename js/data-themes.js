@@ -26,6 +26,8 @@ PGRE.THEMES = [
     swatch: { bg: '#eceff2', ink: '#1b2026', accent: '#4a6785' } },
   { id: 'rose',      name: 'Rose dawn',        dark: false, attr: 'rose',
     swatch: { bg: '#f7f0ec', ink: '#251b18', accent: '#a34d5c' } },
+  { id: 'star-chart', name: 'Star chart',      dark: false, attr: 'star-chart',
+    swatch: { bg: '#ece2ca', ink: '#212942', accent: '#bd542e' } },
   { id: 'warm-dark', name: 'Warm dark',        dark: true,  attr: 'dark',
     swatch: { bg: '#181715', ink: '#faf9f5', accent: '#cc785c' } },
   { id: 'midnight',  name: 'Midnight and gold', dark: true, attr: 'midnight',

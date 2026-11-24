@@ -11,11 +11,11 @@
        when you change a file, bump the token on ITS tag (or inject site) so a
        returning browser never mixes a fresh view with a stale engine. -->
   <link rel="stylesheet" href="css/fonts.css?v=20260918b">
-  <link rel="stylesheet" href="css/style.css?v=20261108a">
+  <link rel="stylesheet" href="css/style.css?v=20261124b">
   <link rel="stylesheet" href="css/visualizer.css?v=20261102a">
   <link rel="stylesheet" href="css/print.css?v=20260916f">
   <link rel="stylesheet" href="css/motion.css?v=20261003a">
-  <link rel="stylesheet" href="css/life-studio.css?v=20261108a">
+  <link rel="stylesheet" href="css/life-studio.css?v=20261124c">
   <link rel="stylesheet" href="css/concepts.css?v=20261102a">
   <link rel="stylesheet" href="vendor/katex/katex.min.css?v=20260916f">
 </head>
@@ -110,6 +110,25 @@
           </div>
         </div>
       </div>
+      <!-- page-width quick control: the same settings.pageWidth as Settings ›
+           Appearance, one click from every page; wired by PGRE.bindWidthQuick
+           in js/app.js. It sits in #topbar's right padding, outside the
+           .topbar-inner row, so it takes no room from the page trail and does
+           not move while the column it resizes moves (see css/life-studio.css). -->
+      <div id="width-quick" class="width-quick">
+        <button id="width-open" class="topbar-arrow" type="button"
+                aria-expanded="false" aria-controls="width-panel"
+                aria-label="Page width" title="Page width"><svg class="topbar-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 5v14M21 5v14M7 12h10M10 9l-3 3 3 3M14 9l3 3-3 3"/></svg></button>
+        <div id="width-panel" class="width-panel" hidden>
+          <div class="width-panel-h">Page width</div>
+          <div class="width-ctl">
+            <input type="range" id="page-w-quick" min="760" max="1600" step="20" value="1040"
+                   aria-label="Page width in pixels">
+            <b id="page-w-quick-val">1040 px</b>
+          </div>
+          <button type="button" id="page-w-reset" class="focus-chip">Reset to 1040 px</button>
+        </div>
+      </div>
     </div>
     <div id="view"></div>
   </main>
@@ -130,7 +149,7 @@
   <script src="vendor/katex/contrib/auto-render.min.js?v=20260916f" defer></script>
 
   <!-- data -->
-  <script src="js/data-themes.js?v=20261102a" defer></script>   <!-- named theme registry: ids, attrs, swatches -->
+  <script src="js/data-themes.js?v=20261124a" defer></script>   <!-- named theme registry: ids, attrs, swatches -->
   <script src="js/data-topics.js?v=20260916f" defer></script>
   <script src="js/data-questions.js?v=20260916f" defer></script>
   <script src="js/data-formulas.js?v=20261107a" defer></script>
@@ -153,7 +172,7 @@
 
   <!-- engine -->
   <script src="js/subjects.js?v=20261102c" defer></script>     <!-- Life Studio subject registry + cardSubject -->
-  <script src="js/store.js?v=20261108a" defer></script>
+  <script src="js/store.js?v=20261124b" defer></script>
   <script src="js/backup.js?v=20261108a" defer></script>
   <script src="js/srs.js?v=20261108a" defer></script>
   <script src="js/intensity.js?v=20261025a" defer></script> <!-- banded study-intensity feedback (dashboard card, practice summary, status payload) -->
@@ -184,7 +203,7 @@
   <script src="js/view-search.js?v=20261026a" defer></script>
   <script src="js/view-notes.js?v=20261025a" defer></script>
   <script src="js/view-mistakes.js?v=20261102d" defer></script>
-  <script src="js/view-formulas.js?v=20261108a" defer></script>
+  <script src="js/view-formulas.js?v=20261124b" defer></script>
   <script src="js/view-focus.js?v=20260921a" defer></script>        <!-- F5 focus page -->
   <script src="js/view-study-time.js?v=20261103a" defer></script>   <!-- dedicated study-time page -->
   <script src="js/view-achievements.js?v=20260925a" defer></script>
@@ -192,7 +211,7 @@
   <script src="js/exam-engine.js?v=20261025a" defer></script>
   <script src="js/view-exam.js?v=20261102d" defer></script>
   <script src="js/view-content.js?v=20261102d" defer></script>     <!-- Library view (PGRE.views.library) -->
-  <script src="js/view-settings.js?v=20261108a" defer></script>   <!-- Settings: theme picker (Life Studio) -->
+  <script src="js/view-settings.js?v=20261124b" defer></script>   <!-- Settings: theme picker (Life Studio) -->
   <script src="js/view-wiki.js?v=20261107b" defer></script>        <!-- Wiki: framed vault pages (PGRE.WIKI_PAGES) -->
   <script src="js/visualizer-engine.js?v=20261102a" defer></script>
   <script src="js/visualizers/trio-g1.js?v=20260925b" defer></script>
@@ -217,8 +236,9 @@
   <script src="js/sidebar-icons.js?v=20261105a" defer></script>
   <script src="js/session-park.js?v=20261004b" defer></script>
   <script src="js/sidebar-search.js?v=20261012d" defer></script>  <!-- search box in the sidebar; PGRE.buildNav mounts it -->
-  <script src="js/app.js?v=20261108a" defer></script>
+  <script src="js/star-sky.js?v=20261124b" defer></script>  <!-- Star chart theme: the moving layer behind the page -->
+  <script src="js/app.js?v=20261124c" defer></script>
   <!-- motion effects: runs after app.js and before DOMContentLoaded, so PGRE.motion exists before PGRE.boot runs -->
-  <script src="js/motion.js?v=20261003a" defer></script>
+  <script src="js/motion.js?v=20261124b" defer></script>
 </body>
 </html>

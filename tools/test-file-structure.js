@@ -55,9 +55,17 @@ function checkRepoStructure() {
   const cssEntries = fs.readdirSync(path.join(ROOT, 'css'));
   for (const file of cssEntries) {
     if (file === '.DS_Store') continue;
+    // css/backdrops/: theme pictures the stylesheets draw (url("backdrops/…")) and their licence
+    if (file === 'backdrops' && fs.statSync(path.join(ROOT, 'css', file)).isDirectory()) {
+      for (const sub of fs.readdirSync(path.join(ROOT, 'css', file))) {
+        if (sub === '.DS_Store') continue;
+        assert(sub.endsWith('.svg') || sub === 'LICENSE', `Unexpected file in css/backdrops/: ${sub}`);
+      }
+      continue;
+    }
     assert(file.endsWith('.css'), `Non-CSS file found in css/: ${file}`);
   }
-  console.log('  [PASS] css/ contains only stylesheets.');
+  console.log('  [PASS] css/ contains only stylesheets (and css/backdrops/ theme pictures).');
 
   // 4. Check js folder
   const jsEntries = fs.readdirSync(path.join(ROOT, 'js'));

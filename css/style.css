@@ -340,6 +340,10 @@ body.sidebar-folded .topbar-brand { display: inline-flex; }
 }
 .nav-tree-toggle .nav-icon { width: 15px; height: 15px; color: var(--ink-2); }
 .nav-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A sidebar name too long for one line ("English usage and grammar") wraps
+   at its spaces instead of being cut mid-word; js/motion.js builds its hover
+   letter swap word by word for the same reason. */
+#sidebar-nav .nav-label { white-space: normal; line-height: 1.3; }
 .nav-mono {
   display: inline-block;
   margin-right: 7px;
@@ -7815,8 +7819,8 @@ body.sidebar-folded .topbar-arrow.sbs-open { display: inline-flex; }
 
 /* ==================================================================
    NAMED THEMES — [data-theme="…"] token overrides.
-   Eight named palettes ship (PGRE.THEMES): "cream" is :root itself,
-   "dark" is the warm-dark block above, and the six blocks below each
+   Nine named palettes ship (PGRE.THEMES): "cream" is :root itself,
+   "dark" is the warm-dark block above, and the seven blocks below each
    carry the full token union so every rule above re-derives untouched.
    Each theme names its own ladder hue and accent hue; status, medal and
    heat tokens follow the SAME construction as cream/dark (a status hue
@@ -8076,6 +8080,94 @@ body.sidebar-folded .topbar-arrow.sbs-open { display: inline-flex; }
   --btn-primary-hover: #1c1415;  /* = --ink */
   --scrim: rgba(28, 20, 21, 0.44);
   --shadow: rgba(28, 20, 21, 0.08);
+}
+
+/* STAR CHART — the Star Chart look of Claude's desktop window (light
+   entry): the engraved sky map's parchment ground, its navy star ink, its
+   sepia coordinate arcs and its copper planets. Colours are the picture's
+   own (css/backdrops/star-chart.svg): #ece2ca ground, #212942 stars,
+   #3d4a6b figure lines, #8c734d arcs, #bd542e copper. */
+[data-theme="star-chart"] {
+  --bg: #f6f0e1;                 /* parchment canvas, one step above the ground */
+  --floor: #ece2ca;              /* the picture's ground */
+  --panel: #ece2ca;              /* = --floor */
+  --surface: #f6f0e1;            /* cards lift one step above the floor */
+  --ivory: #e4d8bc;              /* the ladder's next step down */
+  --ink: #212942;                /* star ink — 12.65:1 on --surface */
+  --ink-2: #4a5470;              /* figure-line navy, lifted — 6.61:1 on --surface */
+  --ink-3: #75603f;              /* arc sepia darkened — 5.28:1 on --surface, captions only */
+  --today-ribbon: var(--accent); /* copper on navy --ink-2 clears the step */
+  --line: #d9ccae;               /* arc sepia at ~24% on the ground, as the picture draws it */
+  --accent: #bd542e;             /* copper — fills, borders, rings; never small text (4.13:1) */
+  --accent-deep: #8f3a1c;        /* copper stepped toward ink — the TEXT form (6.62:1) */
+  --accent-tint: #efdfcc;        /* copper flattened ~10% onto the surface */
+  --accent-track: #d9ccae;       /* = --line */
+  --good: #2f6b3e;
+  --good-tint: #e4e7d3;
+  --bad: #a12f2f;
+  --bad-tint: #f2dfd3;
+  --bronze: #7a5c33;
+  --silver: #a39a86;             /* decorative only */
+  --gold: #b8860b;               /* decorative dot */
+  --platinum: #3d7e74;
+  --platinum-tint: #e3e9dc;
+  --platinum-deep: #2a5f57;
+  --amber: #7a5b0e;
+  --amber-tint: #f1e6c9;
+  /* Heat ramp: ivory → copper. */
+  --heat-0: var(--ivory);
+  --heat-1: #e5c3a5;
+  --heat-2: #d99a77;
+  --heat-3: #c9714c;
+  --heat-4: #bd542e;
+  --heat-edge: rgba(33, 41, 66, 0.05);
+  --on-accent: #ffffff;          /* 4.70:1 on --accent */
+  --btn-primary-hover: #323d5e;  /* star ink one step lighter */
+  --scrim: rgba(33, 41, 66, 0.44);
+  --shadow: rgba(33, 41, 66, 0.08);
+}
+/* The sky map behind the page, as Claude's window draws it: the picture
+   stays fixed, and the sidebar and the top bar are frosted glass in the
+   picture's own ground colour (#ece2ca at 0.6, 16 px blur, the plugin's
+   glass values). The content column takes the same colour at 0.85 with
+   no blur: a backdrop-filter would make #view the containing block of the
+   position: fixed layers mounted inside it (.exam-room, .exam-overlay,
+   .exam-table-overlay, .focus-zen-exit) and shrink them to the column.
+   The bare picture shows only in the margins, so text never sits on bare
+   artwork. Screen only: print.css prints on white. The exam room drops
+   the picture.
+   The picture is on <html>, not <body>, so the moving layer (#sky, a
+   canvas drawn by js/star-sky.js at z-index -1) paints above it and below
+   everything else; body stays transparent. While the layer runs, <html
+   data-sky="moving"> swaps in the still without the parts it redraws. A
+   full-screen exam gives body the floor colour, which covers both. */
+#sky { display: none; }
+@media screen {
+  [data-theme="star-chart"] {
+    background: var(--floor) url("backdrops/star-chart.svg") center / cover no-repeat fixed;
+  }
+  [data-theme="star-chart"][data-sky="moving"] {
+    background-image: url("backdrops/star-chart-base.svg");
+  }
+  [data-theme="star-chart"][data-sky="moving"] #sky {
+    display: block;
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: -1;
+    pointer-events: none;
+  }
+  [data-theme="star-chart"] body { background: transparent; }
+  [data-theme="star-chart"] body.exam-fullscreen { background: var(--floor); }
+  [data-theme="star-chart"] #main { background: transparent; }
+  [data-theme="star-chart"] #sidebar,
+  [data-theme="star-chart"] #topbar {
+    background: rgba(236, 226, 202, 0.6);
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+  }
+  [data-theme="star-chart"] #view { background: rgba(236, 226, 202, 0.85); }
 }
 /* The three .tier-chip.tier-silver/-gold/-platinum dark overrides that
    used to live here are deleted: the chips now read var(--ink-2) /

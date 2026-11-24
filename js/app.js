@@ -1447,6 +1447,7 @@ PGRE.applyTheme = function (t) {
   else delete document.documentElement.dataset.theme;
   if (theme.dark) document.documentElement.dataset.dark = '1';
   else delete document.documentElement.dataset.dark;
+  if (PGRE.starSky) PGRE.starSky.sync();   // Star chart's moving layer (js/star-sky.js)
   var btn = document.getElementById('theme-toggle');
   if (btn) {
     btn.textContent = 'Light / dark';
@@ -1471,6 +1472,60 @@ PGRE.applyPageWidth = function (w) {
   var px = parseInt(w, 10);
   if (!(px >= 760 && px <= 1600)) px = 1040;
   document.documentElement.style.setProperty('--page-w', px + 'px');
+  // Keep both sliders (Settings and the top bar) and their readouts in step,
+  // whichever path moved the width (drag, restore, reset).
+  ['page-w', 'page-w-quick'].forEach(function (id) {
+    var s = document.getElementById(id);
+    if (s && String(s.value) !== String(px)) s.value = px;
+    var v = document.getElementById(id + '-val');
+    if (v) v.textContent = px + ' px';
+  });
+};
+
+/* Top-bar page-width control: a button in #topbar's right padding that opens
+   a small panel with the same slider as Settings › Appearance. Live while
+   dragging, saved on release. Neither the button nor the panel sits in the
+   .topbar-inner row, so the track does not slide under the pointer mid-drag.
+   Clicks are not stopped here: the focus timer's own document listener still
+   closes its panel when this button opens, and the capture-phase listener
+   below closes this panel even when another top-bar button stops its click. */
+PGRE.bindWidthQuick = function () {
+  var box = document.getElementById('width-quick');
+  var btn = document.getElementById('width-open');
+  var panel = document.getElementById('width-panel');
+  var slider = document.getElementById('page-w-quick');
+  if (!box || !btn || !panel || !slider || btn._pgreBound) return;
+  btn._pgreBound = true;
+  var save = function (px) {
+    PGRE.store.state.settings.pageWidth = px;
+    PGRE.store.save();
+  };
+  var setOpen = function (open) {
+    if (open) PGRE.applyPageWidth(PGRE.store.state.settings.pageWidth);
+    panel.hidden = !open;
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    btn.classList.toggle('is-open', open);
+  };
+  btn.addEventListener('click', function () { setOpen(panel.hidden); });
+  slider.addEventListener('input', function () { PGRE.applyPageWidth(slider.value); });
+  slider.addEventListener('change', function () { save(parseInt(slider.value, 10)); });
+  document.getElementById('page-w-reset').addEventListener('click', function () {
+    PGRE.applyPageWidth(1040);
+    save(1040);
+  });
+  // A drag that starts on the slider and ends past the panel fires its click
+  // outside the panel; the press decides, so that release keeps it open.
+  var pressInside = false;
+  document.addEventListener('pointerdown', function (e) {
+    pressInside = box.contains(e.target);
+  }, true);
+  document.addEventListener('click', function (e) {
+    if (!panel.hidden && !pressInside && !box.contains(e.target)) setOpen(false);
+    pressInside = false;
+  }, true);
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !panel.hidden) setOpen(false);
+  });
 };
 
 /* The store is origin-scoped: file://, localhost, and 127.0.0.1 are separate
@@ -1516,6 +1571,7 @@ PGRE.boot = function () {
   }
   PGRE.applyTheme(PGRE.store.state.settings.theme);
   PGRE.applyPageWidth(PGRE.store.state.settings.pageWidth);
+  PGRE.bindWidthQuick();
   PGRE.ensureSidebarScrim();
   PGRE.applySidebar(PGRE.store.state.settings.sidebarFolded);
   var sbToggle = document.getElementById('sidebar-toggle');

@@ -665,7 +665,7 @@ PGRE.views.formulas = (function () {
         '<div class="front" id="uec-pv-front"></div>' +
         '<div class="back" id="uec-pv-back"></div>' +
         '<div class="note" id="uec-pv-note"></div></div>' +
-        '<div class="checks" id="ed-checks"></div></div></div>' +
+        '<div class="ed-checks" id="ed-checks"></div></div></div>' +
       '<p class="uec-error" id="uec-error" role="alert" hidden></p>' +
       '<div class="btn-row">' +
         '<button class="btn btn-primary" id="uec-save">' + (c.id ? 'Save changes' : 'Add card') + '</button>' +
@@ -1042,11 +1042,31 @@ PGRE.views.formulas = (function () {
     return html + '</div>';
   }
 
+  // Per-subject due and fresh counts for the deck (PGRE.subjectMemory).
+  function deckMemory() {
+    return (PGRE.subjectMemory && PGRE.subjectMemory(deck)) ||
+      { total: { due: 0, dueTomorrow: 0, fresh: 0, oldestOverdue: 0, studied: 0 }, byId: {} };
+  }
+
   /* The Review card: one title, one line, one row of buttons for every state
      of the day (design §6.5, decision D2 — due reviews in batches of the
      daily target, most overdue first; new cards only after them). */
   function todayCardHTML(t, mem) {
-    var ui = PGRE.ui;
+    var s = reviewStep(t, mem);
+    return '<div class="card review-card"><div class="rc-head"><div>' +
+      '<h2 style="font-size:22px;font-weight:500;margin:0">' + s.title + '</h2>' +
+      (s.big ? '<div class="rc-num">' + s.big + '<small>card' + (s.big === 1 ? '' : 's') + '</small></div>' : '') +
+      '</div>' + subjectChipsHTML(t, mem) + '</div>' +
+      '<p class="muted fm-today-line">' + s.line + '</p>' +
+      '<div class="btn-row">' + s.primary + s.extras + '</div></div>';
+  }
+
+  /* What the Review card says and offers for the day's state: its title,
+     the big number, the line under it, the main button (#study-btn or
+     #resume-btn, '' when nothing is left to start) and the other buttons.
+     The Review complete page offers the same main button as its next step,
+     so the two pages cannot disagree. */
+  function reviewStep(t, mem) {
     var cur = t.subject === 'all'
       ? { name: 'all subjects', due: mem.total.due, oldest: mem.total.oldestOverdue }
       : { name: PGRE.subjectName(t.subject), due: (mem.byId[t.subject] || {}).due || 0,
@@ -1065,15 +1085,16 @@ PGRE.views.formulas = (function () {
       return '<button class="btn btn-primary" id="study-btn">' + label + '</button>';
     }
 
-    var title = 'Today’s review', line = '', buttons = '';
+    var title = 'Today’s review', line = '', primary = '', extras = '';
     var big = 0;
     if (t.resume) {
       title = 'Review in progress';
       big = t.resume.length;
-      buttons = '<button class="btn btn-primary" id="resume-btn">' +
-        'Resume — ' + t.resume.length + ' left</button>' + edit;
+      primary = '<button class="btn btn-primary" id="resume-btn">' +
+        'Resume — ' + t.resume.length + ' left</button>';
+      extras = edit;
       if (t.adhoc) {
-        buttons += '<button class="btn btn-ghost" id="replace-daily-btn">' +
+        extras += '<button class="btn btn-ghost" id="replace-daily-btn">' +
           'Replace with today’s list</button>';
       }
       line = (t.done ? t.done + ' reviewed today. ' : '') + (t.adhoc
@@ -1081,7 +1102,8 @@ PGRE.views.formulas = (function () {
         : 'A study session is in progress.');
     } else if (M) {
       big = M;
-      buttons = study((t.done ? 'Next ' : 'Study ') + M + ' card' + (M === 1 ? '' : 's')) + edit;
+      primary = study((t.done ? 'Next ' : 'Study ') + M + ' card' + (M === 1 ? '' : 's'));
+      extras = edit;
       line = M + ' card' + (M === 1 ? '' : 's') + ' left in today’s list' +
         (t.done ? ' · ' + t.done + ' reviewed today' : '') + '.';
       if (t.postponed) {
@@ -1092,7 +1114,7 @@ PGRE.views.formulas = (function () {
           line += ' Oldest overdue: ' + late.age + ' day' + (late.age === 1 ? '' : 's') + '.';
         }
         if (late.ids.length) {
-          buttons += '<button class="btn btn-ghost" id="add-overdue-btn">Add overdue</button>';
+          extras += '<button class="btn btn-ghost" id="add-overdue-btn">Add overdue</button>';
         }
       }
     } else if (cur.due || sugAll) {
@@ -1100,7 +1122,8 @@ PGRE.views.formulas = (function () {
       // cards — exactly what autoFillFormulaDay will commit.
       var batch = Math.min(T, sugAll || cur.due);
       big = batch;
-      buttons = study((t.done ? 'Next ' : 'Study ') + batch + ' card' + (batch === 1 ? '' : 's')) + edit;
+      primary = study((t.done ? 'Next ' : 'Study ') + batch + ' card' + (batch === 1 ? '' : 's'));
+      extras = edit;
       line = cur.due + ' due in ' + cur.name + '. This batch: ' + batch +
         ' card' + (batch === 1 ? '' : 's') + (sugR ? ', most overdue first' : '') +
         (cur.due > batch ? '; ' + (cur.due - batch) + ' more due after it.' : '.') +
@@ -1128,19 +1151,14 @@ PGRE.views.formulas = (function () {
         line += fresh + ' card' + (fresh === 1 ? '' : 's') +
           ' were never studied' + (n ? '; up to ' + n + ' can start today.' : '.');
         big = n;
-        buttons = (n ? study('Learn ' + n + ' new card' + (n === 1 ? '' : 's')) : '') +
-          edit + exp;
+        primary = n ? study('Learn ' + n + ' new card' + (n === 1 ? '' : 's')) : '';
+        extras = edit + exp;
       } else {
         line += 'Every card has been introduced.';
-        buttons = edit + exp;
+        extras = edit + exp;
       }
     }
-    return '<div class="card review-card"><div class="rc-head"><div>' +
-      '<h2 style="font-size:22px;font-weight:500;margin:0">' + title + '</h2>' +
-      (big ? '<div class="rc-num">' + big + '<small>card' + (big === 1 ? '' : 's') + '</small></div>' : '') +
-      '</div>' + subjectChipsHTML(t, mem) + '</div>' +
-      '<p class="muted fm-today-line">' + line + '</p>' +
-      '<div class="btn-row">' + buttons + '</div></div>';
+    return { title: title, big: big, line: line, primary: primary, extras: extras };
   }
 
   /* Same-day day-bound session resumes (steps, history, press count). An
@@ -1197,11 +1215,7 @@ PGRE.views.formulas = (function () {
       return;
     }
 
-    var mem = PGRE.subjectMemory ? PGRE.subjectMemory(deck) : null;
-    if (!mem) {
-      mem = { total: { due: 0, dueTomorrow: 0, fresh: 0, oldestOverdue: 0, studied: 0 },
-              byId: {} };
-    }
+    var mem = deckMemory();
     var today = todayState();
     html += todayCardHTML(today, mem);
 
@@ -3499,18 +3513,36 @@ PGRE.views.formulas = (function () {
         checkInHtml = PGRE.formulaCheckIn.alreadyHTML();
       }
     }
+    // The next step: the Review card's own main button for the state the
+    // finished batch left (same subject filter, same new-card cap), or Today
+    // when nothing is left to start.
+    var step = reviewStep(todayState(), deckMemory());
     body().innerHTML = '<div class="card practice-card">' +
       '<h1>Review complete</h1>' +
       '<div class="summary-score">' + doneCount + ' card' + (doneCount === 1 ? '' : 's') +
         '<span class="summary-pct">+' + totalXp + ' XP</span></div>' +
-      '<p class="muted">' + (againCount ? againCount + ' came back for another pass this session. ' : '') +
-      'What is left stays due — it returns in the next batch on Today.</p></div>' +
+      (againCount ? '<p class="muted">' + againCount + ' came back for another pass this session.</p>' : '') +
+      '</div>' +
       checkInHtml +
-      '<div class="card practice-card"><div class="btn-row">' +
-      '<button class="btn btn-primary" id="back-deck">Back to the deck</button>' +
-      '<button class="btn btn-ghost" id="summary-export-btn" title="Export learning status for agent">Export status</button>' +
-      '<a class="btn btn-ghost" href="#/">Dashboard</a></div>' +
+      '<div class="card practice-card next-step"><span class="kicker">Next step</span>' +
+      '<h2 class="next-step-title">' + step.title + '</h2>' +
+      '<p class="muted">' + step.line + '</p>' +
+      '<div class="btn-row">' +
+      (step.primary || '<a class="btn btn-primary" href="#/">Back to Today</a>') +
+      '<button class="btn btn-ghost" id="back-deck">Back to the deck</button>' +
+      '<button class="btn btn-ghost" id="summary-export-btn" title="Export learning status for agent">Export status</button></div>' +
       '<p class="muted agent-receipt-hint" style="margin-top: 12px;">Export your learning status or copy the receipt for your OrbitOS agent to perceive today\'s formula recall.</p></div>';
+    var nextStudy = document.getElementById('study-btn');
+    if (nextStudy) nextStudy.addEventListener('click', function () {
+      if (sessionHeld) return;
+      if (!beginDailyStudy({ fill: true })) renderHome();
+    });
+    var nextResume = document.getElementById('resume-btn');
+    if (nextResume) nextResume.addEventListener('click', function () {
+      var cards = rehydrateSavedStudy();
+      if (cards) resumeStudy(cards);
+      else renderHome();
+    });
     document.getElementById('back-deck').addEventListener('click', function () {
       study = null;
       renderHome();

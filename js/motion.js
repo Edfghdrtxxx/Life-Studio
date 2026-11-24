@@ -416,7 +416,8 @@
     for (i = 0; i < set.length; i++) {
       if (set[i].classList && (set[i].classList.contains('brand') ||
           set[i].classList.contains('topbar-brand'))) continue;
-      enhanceSwapEl(set[i]);
+      // sidebar names wrap at their spaces (css/style.css #sidebar-nav .nav-label)
+      enhanceSwapEl(set[i], !!(set[i].closest && set[i].closest('#sidebar-nav')));
     }
     set = root.querySelectorAll('.crumb-here');
     for (i = 0; i < set.length; i++) enhanceSwapEl(set[i]);

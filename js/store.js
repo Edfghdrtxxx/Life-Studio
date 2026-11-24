@@ -117,7 +117,10 @@ PGRE.store = {
                   dailyTargetMin: 120,
                   // Settings › Appearance page-width slider (760–1600 px;
                   // css/style.css --page-w). migrate() backfills on old saves.
-                  pageWidth: 1040 },
+                  pageWidth: 1040,
+                  // Star chart theme: 'dynamic' draws its moving layer
+                  // (js/star-sky.js), 'static' keeps the still picture.
+                  skyMotion: 'dynamic' },
       // today's progressive formula batch (js/srs.js): rebuilt when the date
       // rolls over — { date, reviewIds: [], newIds: [] }
       formulaDay: null,

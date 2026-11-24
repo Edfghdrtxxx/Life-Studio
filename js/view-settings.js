@@ -39,12 +39,26 @@ PGRE.views.settings = (function () {
       swatches += swatchHTML(t, t.id === current);
     });
     var w = PGRE.store.state.settings.pageWidth || 1040;
+    var still = PGRE.store.state.settings.skyMotion === 'static';
+    var motionChip = function (value, label, on) {
+      return '<button type="button" class="focus-chip' + (on ? ' active' : '') + '" data-sky-motion="' +
+        value + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + label + '</button>';
+    };
     return '<div class="card" id="set-appearance"><span class="kicker">Appearance</span>' +
       '<h2>Theme</h2>' +
       '<p class="muted">Applies at once and is remembered in this browser. The sidebar ' +
       '“Light / dark” button flips between your light theme and Warm dark.</p>' +
       '<div class="theme-grid" id="theme-grid">' + swatches + '</div>' +
       keyNote('theme') +
+      '<div class="set-row" id="sky-motion-row"' + (current === 'star-chart' ? '' : ' hidden') + '>' +
+        '<div><b style="font-weight:500">Star chart picture</b>' +
+        '<div class="d">Dynamic: stars glint, figure lines are drawn and fade, a meteor and ' +
+        'three planets cross, and the margins beside the page answer the pointer. Static: ' +
+        'the still picture. When your computer is set to reduce motion, the picture stays still.</div>' +
+        keyNote('skyMotion') + '</div>' +
+        '<div class="chip-row" role="group" aria-label="Star chart picture">' +
+          motionChip('dynamic', 'Dynamic', !still) + motionChip('static', 'Static', still) +
+        '</div></div>' +
       '<div class="set-row"><div><b style="font-weight:500">Page width</b>' +
         '<div class="d">The content column on every page. Narrower is easier to scan; ' +
         'wider fits more on one line. A small window always fits the window.</div>' +
@@ -229,6 +243,8 @@ PGRE.views.settings = (function () {
     grid.querySelectorAll('.theme-swatch').forEach(function (b) {
       b.addEventListener('click', function () {
         PGRE.setTheme(b.getAttribute('data-theme-pick'));
+        var skyRow = document.getElementById('sky-motion-row');
+        if (skyRow) skyRow.hidden = b.getAttribute('data-theme-pick') !== 'star-chart';
         grid.querySelectorAll('.theme-swatch').forEach(function (o) {
           var on = o === b;
           o.classList.toggle('is-current', on);
@@ -257,6 +273,19 @@ PGRE.views.settings = (function () {
         PGRE.store.save();
       });
     }
+
+    var motion = document.querySelectorAll('[data-sky-motion]');
+    motion.forEach(function (b) {
+      b.addEventListener('click', function () {
+        PGRE.store.state.settings.skyMotion = b.getAttribute('data-sky-motion');
+        PGRE.store.save();
+        if (PGRE.starSky) PGRE.starSky.sync();
+        motion.forEach(function (o) {
+          o.classList.toggle('active', o === b);
+          o.setAttribute('aria-pressed', o === b ? 'true' : 'false');
+        });
+      });
+    });
   }
 
   function wireStudy() {
