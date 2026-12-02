@@ -257,10 +257,12 @@ PGRE.views.settings = (function () {
   /* The newest synced version does not open here (st.unreadable), or it
      opened but this build cannot use it (st.unusable). With the offline layer
      (https, the installed app) a reload keeps the present version: only
-     "Update now" starts a waiting one. So a waiting update comes first, and the
-     way out only once the layer answered that none waits (`ready` false; null:
-     no answer yet; 'failed': the question failed). On file:// a reload loads
-     the newer files. */
+     "Update now" starts a waiting one. So an update comes first, and the way
+     out only once the layer looked at the site, and the look finished and
+     found no newer build (`ready` false; null: no answer yet; 'failed': the
+     look failed or did not answer). On file:// a reload loads the newer files,
+     but nothing there can tell whether a newer build exists: no way out over
+     a version that opened, which may come from a newer build. */
   function syncStuckHTML(st, ready) {
     var layer = !!(PGRE.pwa && PGRE.pwa.enabled);
     var html = st.unreadable
@@ -268,6 +270,14 @@ PGRE.views.settings = (function () {
           'have written it with a newer or an older version of Life Studio.</p>'
       : '<p class="meta">The newest synced version opened here, but this version of Life Studio cannot use what is in it. ' +
           'Another device may have written it with a newer or an older version of Life Studio.</p>';
+    if (!layer && st.unusable) {
+      return html + '<p class="meta">This copy of Life Studio cannot check by itself whether a newer version exists. ' +
+          'If another device has a newer version, update the files of this copy, then reload this page. Sync then looks again.</p>' +
+        '<p class="meta">The version may also come from a device with an older version of Life Studio. ' +
+          'Updating Life Studio on your other devices can help too.</p>' +
+        '<p class="meta">If that does not help, open Settings on a device with the installed app. There you can make ' +
+          'that device&rsquo;s data the synced data. The installed app checks for updates first.</p>';
+    }
     if (!layer) {
       html += '<p class="meta">If another device has a newer version of Life Studio, update this device first: ' +
         'reload this page. Sync then looks again.</p>';
@@ -284,10 +294,10 @@ PGRE.views.settings = (function () {
     }
     html += '<p class="meta">The version may also come from a device with an older version of Life Studio. ' +
       'Updating Life Studio on your other devices can help too.</p>';
-    if (st.unusable || (layer && ready !== false)) return html;
+    if (layer && ready !== false) return html;
     if (st.canRescue) {
       return html + '<p class="meta">If that does not help, use this device&rsquo;s data everywhere. This device first ' +
-          'takes in the newest synced version that opens here. Then its data becomes the synced data, and each other ' +
+          'takes in the newest synced version it can use. Then its data becomes the synced data, and each other ' +
           'device keeps a safety copy of its own data first.</p>' +
         '<div class="btn-row">' + syncButton('rescue', 'Use this device&rsquo;s data everywhere', 'btn-primary') + '</div>';
     }
@@ -346,15 +356,20 @@ PGRE.views.settings = (function () {
     var body = document.getElementById('sync-body'), panel = document.getElementById('sync-panel');
     var copies = document.getElementById('sync-copies');
     var drawn = null, drawnCopies = null, passing = false;
-    var ready = null, asking = false;   // an update of Life Studio waits here (see syncStuckHTML)
+    var ready = null, asking = false, askedAt = 0;   // an update of Life Studio waits here (see syncStuckHTML)
 
-    // Asked again at each paint while the newest version does not open: an
-    // update can arrive while this page is open.
+    // Asked again while the newest version does not open or cannot be used,
+    // at most once a minute: the offline layer looks at the site (info()
+    // knows only an update that is downloaded already), and an update can
+    // arrive while this page is open.
     function askUpdate() {
-      if (asking) return;
+      if (asking || (ready !== null && Date.now() - askedAt < 60000)) return;
       asking = true;
-      PGRE.pwa.info().then(function (i) { return !!(i && i.updateReady); }, function () { return 'failed'; }).then(function (r) {
+      Promise.resolve().then(function () { return PGRE.pwa.checkForUpdate(); }).then(function (r) {
+        return r === 'ready' ? true : r === 'none' ? false : 'failed';
+      }, function () { return 'failed'; }).then(function (r) {
         asking = false;
+        askedAt = Date.now();
         if (r !== ready) { ready = r; paint(); }
       });
     }
@@ -439,8 +454,11 @@ PGRE.views.settings = (function () {
         run(PGRE.sync.choose('everywhere'));
       },
       rescue: function () {
-        if (!confirm('Make the data on this device the synced data for all your devices? ' +
-          'Each other device keeps a safety copy of its own data first, then takes this data.')) return;
+        if (!confirm('Make the data on this device the synced data for all your devices?\n\n' +
+          'The synced data on GitHub becomes the data of this device. Each other device replaces its data with it ' +
+          'on its next sync, after it keeps a safety copy of its own data.\n\n' +
+          'The version that cannot be used here stays in your GitHub repository until 30 newer versions exist. ' +
+          'After that it is deleted.')) return;
         run(PGRE.sync.rescue());
       },
       // The offline layer starts the waiting version and reloads the app.

@@ -402,6 +402,14 @@ function askCheck(tab) {
   });
 }
 
+// The look that sync waits for before its way out (js/pwa.js checkForUpdate):
+// 'none', 'ready' or 'unknown'. A page without the function answers 'missing'.
+function lookNow(tab) {
+  return tab.run(function () {
+    return PGRE.pwa && PGRE.pwa.checkForUpdate ? PGRE.pwa.checkForUpdate() : 'missing';
+  });
+}
+
 async function lazyFile(tab, id) {
   return tab.run(function (src) {
     return new Promise(function (resolve) {
@@ -657,10 +665,15 @@ scenarios.update = async function () {
   // The HTTP cache now holds an old copy of a file without a version token.
   await tab.run(async function () { await fetch('css/backdrops/star-chart.svg?direct', { cache: 'default' }); });
   await tab.run(function () { window.__alive = true; });
+  var seen = await lookNow(tab);
+  check(seen === 'none', 'the look before the way out of sync: no newer build, and this page runs the build in use', seen);
 
   site.publish(new Deploy('B', { at: Date.now() - 40 * MINUTE }));
   var r = await askCheck(tab);
   check(r.result === 'ready', 'a new deploy is found and stored', r);
+  // The worker answers "same" now (the site is the waiting version): an update still waits.
+  seen = await lookNow(tab);
+  check(seen === 'ready', 'the look says that an update waits', seen);
   await tab.until('the control', function () { return !!document.getElementById('pwa-ready'); });
   var s = await tab.run(look);
   check(s.from === 'A' && s.toastShown && (await tab.run(function () { return window.__alive === true; })), 'the control appears and the page is not reloaded');
@@ -701,6 +714,10 @@ scenarios.update = async function () {
   check(!(await tab.run(look)).toast, 'the control is gone');
   s = await second.run(look);
   check(s.from === 'A' && (await lazyFile(second, 'js/formula-search.js?v=x')) === 'A', 'the second tab still gets old files until it is reloaded');
+  seen = await lookNow(second);
+  check(seen === 'unknown', 'the look in the second tab: it does not run the build in use, so it is not the newest', seen);
+  seen = await lookNow(tab);
+  check(seen === 'none', 'the look in the tab that took the update: no newer build', seen);
   await second.reload();
   check((await second.run(look)).from === 'B', 'after its reload the second tab is new');
   await tab.until('the new start is confirmed', async function () { return (await (await (await caches.open('life-studio-pwa:/Life-Studio/:meta')).match('/Life-Studio/__life-studio/state')).json()).current.healthy; });
@@ -717,7 +734,8 @@ scenarios.update = async function () {
   check(s.shells <= 2 && s.state.stored.length === s.shells, 'old copies are deleted (' + s.shells + ' kept)');
   // The browser keeps files of the same name in its memory from one reload to the next.
   site.publish(new Deploy('D', { token: 'B', at: Date.now() - 24 * MINUTE, patch: { meta: 'B' } }));
-  await askCheck(tab);
+  seen = await lookNow(tab);
+  check(seen === 'ready', 'the look finds a deploy that was not downloaded yet, and waits for it', seen);
   await tab.run(function () {
     return new Promise(function (r) {
       var ch = new MessageChannel();
