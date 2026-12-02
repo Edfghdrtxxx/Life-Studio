@@ -199,6 +199,7 @@ PGRE.views.settings = (function () {
       '<p class="meta" style="margin-top:8px">Export downloads one JSON file with every card schedule, ' +
         'review, streak and setting. Restoring a file replaces the progress here after you confirm.</p>' +
     '</div>' +
+    (PGRE.sync ? syncHTML() : '') +
     '<div class="card" id="disk-backup-card"><h2>Disk backup</h2>' +
       '<p class="muted">Copies committed progress to versioned files on this Mac, outside the browser. ' +
       'A failed copy never undoes a grade.</p>' +
@@ -223,6 +224,229 @@ PGRE.views.settings = (function () {
         '<button class="btn btn-danger-ghost btn-sm" id="reset-all-btn">Reset all progress</button></div>' +
       '<div class="btn-row danger-confirm" id="reset-confirm" hidden></div>' +
     '</div>';
+  }
+
+  /* ——— Sync between devices (js/sync.js) ——— */
+
+  function syncHTML() {
+    return '<div class="card" id="sync-card"><h2>Sync between devices</h2>' +
+      '<p class="muted">Keeps your devices on the same progress through a private GitHub repository of yours. ' +
+        'The progress is encrypted on this device before it is sent; GitHub cannot read it.</p>' +
+      '<p id="sync-line" class="muted" role="status"></p>' +
+      '<p id="sync-error" class="backup-warning" role="alert" hidden></p>' +
+      '<div id="sync-body"></div>' +
+      '<div id="sync-panel" hidden></div>' +
+      '<div id="sync-copies"></div>' +
+    '</div>';
+  }
+
+  function syncField(id, label, type, hint) {
+    return '<label class="backup-token-label" for="' + id + '">' + label + '</label>' +
+      '<input type="' + type + '" id="' + id + '" class="exam-date-input backup-token-input" ' +
+        'autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"' +
+        (hint ? ' placeholder="' + hint + '"' : '') + '>';
+  }
+  function syncButton(act, label, kind) {
+    return '<button type="button" class="btn ' + (kind || 'btn-ghost') + '" data-sync="' + act + '">' + label + '</button>';
+  }
+  function syncSummary(s) {
+    return s.xp + ' XP, ' + s.reviews + ' card reviews, ' + s.answers + ' answered questions, ' +
+      (s.lastDay ? 'last study day ' + PGRE.ui.esc(s.lastDay) : 'no study day yet');
+  }
+
+  function syncBodyHTML(st) {
+    if (!st.supported) return '<p class="meta">This browser is too old for sync.</p>';
+    if (!st.connected) {
+      return '<p class="meta">First device: create a private repository on GitHub with a README file, and an access ' +
+          'key (fine-grained token) that has "Contents: Read and write" for this repository only.</p>' +
+        syncField('sync-owner', 'GitHub user name', 'text', '') +
+        syncField('sync-repo', 'Repository name', 'text', 'life-studio-data') +
+        syncField('sync-token', 'Access key', 'password', '') +
+        '<div class="btn-row">' + syncButton('connect', 'Connect') + '</div>' +
+        '<p class="meta" style="margin-top:14px">Second device: press "Show pairing code" on the first one and paste the code here.</p>' +
+        syncField('sync-code', 'Pairing code', 'password', '') +
+        '<div class="btn-row">' + syncButton('pair', 'Connect with the pairing code') + '</div>';
+    }
+    var ask = '';
+    if (st.mode === 'empty') {
+      ask = '<div class="btn-row">' + syncButton('seed', 'Start syncing with the data on this device', 'btn-primary') + '</div>';
+    } else if (st.mode === 'join') {
+      ask = '<p class="meta">On this device: ' + syncSummary(st.here) + '.<br>Synced: ' + syncSummary(st.there) + '.</p>' +
+        '<div class="btn-row">' +
+          syncButton('use', 'Use the synced data on this device', st.emptyHere ? 'btn-primary' : '') +
+          syncButton('combine', 'Combine both', st.emptyHere ? '' : 'btn-primary') +
+        '</div>' +
+        '<p class="meta">Before either one, a safety copy of this device is kept below.</p>';
+    } else if (st.mode === 'paused') {
+      ask = '<div class="btn-row">' +
+          syncButton('back', 'Get the synced data back', 'btn-primary') +
+          syncButton('everywhere', 'Use this device&rsquo;s data everywhere') +
+        '</div>' +
+        '<p class="meta">Your other devices keep their data until you decide.</p>';
+    }
+    if (st.unreadable) {
+      ask += '<p class="meta">The newest synced version cannot be opened here. It may be damaged, or another ' +
+          'device may have written it with a newer version of Life Studio.</p>' +
+        '<p class="meta">If another device has a newer version, update this device first: reload this page. ' +
+          'Sync then looks again.</p>' +
+        (st.canRescue
+          ? '<p class="meta">If that does not help, use this device&rsquo;s data everywhere. It becomes the synced ' +
+              'data, and each other device keeps a safety copy of its own data first.</p>' +
+            '<div class="btn-row">' + syncButton('rescue', 'Use this device&rsquo;s data everywhere', 'btn-primary') + '</div>'
+          : '<p class="meta">If that does not help, open Settings on a device that has synced before. ' +
+              'There you can make that device&rsquo;s data the synced data.</p>');
+    }
+    return ask + '<div class="btn-row">' +
+      syncButton('now', 'Sync now') +
+      (st.canShow ? syncButton('show', 'Show pairing code') : '') +
+      syncButton('token', 'Replace the access key') +
+      (st.canShow ? '' : syncButton('paste', 'Paste pairing code')) +
+      syncButton('off', 'Disconnect') +
+      '</div><p class="meta">Repository: ' + PGRE.ui.esc(st.owner + '/' + st.repo) + '</p>';
+  }
+
+  function wireSync() {
+    var card = document.getElementById('sync-card');
+    if (!card || !PGRE.sync) return;
+    var line = document.getElementById('sync-line'), error = document.getElementById('sync-error');
+    var body = document.getElementById('sync-body'), panel = document.getElementById('sync-panel');
+    var copies = document.getElementById('sync-copies');
+    var drawn = null, drawnCopies = null, passing = false;
+
+    // Redraw a part only when it changed: what the student is typing stays.
+    function paint() {
+      if (!document.body.contains(card)) { off(); return; }
+      var st = PGRE.sync.status();
+      line.textContent = st.line;
+      if (passing && !st.waiting && !st.working) say('');   // the connection is back
+      var key = JSON.stringify([st.supported, st.connected, st.mode, st.canShow, st.emptyHere, st.here, st.there,
+        !!st.unreadable, !!st.canRescue]);
+      if (key !== drawn) {
+        drawn = key;
+        body.innerHTML = syncBodyHTML(st);
+        hidePanel();
+      }
+      card.querySelectorAll('[data-sync], [data-synccopy]').forEach(function (b) { b.disabled = !!st.working; });
+      PGRE.sync.safetyCopies().then(paintCopies);
+    }
+    function paintCopies(list) {
+      var key = list.map(function (c) { return c.id; }).join();
+      if (key === drawnCopies) return;
+      drawnCopies = key;
+      copies.innerHTML = !list.length ? '' : '<p class="meta" style="margin-top:14px">Safety copies on this device (the newest three, the last one with work not yet synced, and the one with the most study data):</p>' +
+        '<ul class="backup-snap-list">' + list.map(function (c) {
+          return '<li class="backup-snap"><span>' + PGRE.ui.esc(new Date(c.at).toLocaleString()) + ', ' + PGRE.ui.esc(c.why) +
+            ': ' + syncSummary(c.summary) + '</span>' +
+            '<button type="button" class="btn btn-ghost btn-sm" data-synccopy="' + c.id + '">Restore</button></li>';
+        }).join('') + '</ul>';
+    }
+    function hidePanel() {
+      panel.hidden = true;
+      panel.innerHTML = '';
+    }
+    function showPanel(html) {
+      panel.innerHTML = html;
+      panel.hidden = false;
+    }
+    function say(text) {
+      error.textContent = text || '';
+      error.hidden = !text;
+      passing = !!text && !!PGRE.sync.status().waiting;
+    }
+    function value(id) {
+      var el = document.getElementById(id);
+      return el ? el.value : '';
+    }
+    function clear(id) {
+      var el = document.getElementById(id);
+      if (el) el.value = '';
+    }
+    function run(job, done) {
+      say('');
+      job.then(function (v) { if (done) done(v); paint(); }, function (e) {
+        say(e && e.user ? e.message : 'That did not work. Your study data was not changed.');
+        paint();
+      });
+    }
+
+    var ACT = {
+      connect: function () {
+        run(PGRE.sync.connect(value('sync-owner'), value('sync-repo'), value('sync-token')));
+      },
+      pair: function () { run(PGRE.sync.usePairingCode(value('sync-code'))); },
+      seed: function () { run(PGRE.sync.choose('seed')); },
+      use: function () {
+        if (!PGRE.sync.status().emptyHere &&
+            !confirm('Replace the progress on this device with the synced data? A safety copy of this device is kept.')) return;
+        run(PGRE.sync.choose('use'));
+      },
+      combine: function () { run(PGRE.sync.choose('combine')); },
+      back: function () {
+        if (!confirm('Replace the progress on this device with the synced data? A safety copy of this device is kept.')) return;
+        run(PGRE.sync.choose('back'));
+      },
+      everywhere: function () {
+        if (!confirm('Replace the progress on all your devices with the progress of this device? ' +
+          'Each of them keeps a safety copy first.')) return;
+        run(PGRE.sync.choose('everywhere'));
+      },
+      rescue: function () {
+        if (!confirm('Make the data on this device the synced data for all your devices? ' +
+          'Each other device keeps a safety copy of its own data first, then takes this data.')) return;
+        run(PGRE.sync.rescue());
+      },
+      now: function () { run(PGRE.sync.syncNow()); },
+      show: function () {
+        run(PGRE.sync.pairingCode(), function (code) {
+          showPanel('<label class="backup-token-label" for="sync-code-out">Pairing code</label>' +
+            '<textarea id="sync-code-out" class="exam-date-input" rows="4" readonly style="width:100%"></textarea>' +
+            '<p class="meta">Whoever has this code can read and change your synced progress. Paste it only into ' +
+              'Life Studio on your own device.</p>' +
+            '<div class="btn-row">' + syncButton('copy', 'Copy') + syncButton('hide', 'Hide') + '</div>');
+          document.getElementById('sync-code-out').value = code;
+        });
+      },
+      copy: function () {
+        var out = document.getElementById('sync-code-out');
+        out.select();
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(out.value).catch(function () { document.execCommand('copy'); });
+        } else document.execCommand('copy');
+      },
+      hide: hidePanel,
+      token: function () {
+        showPanel(syncField('sync-token-new', 'New access key', 'password', '') +
+          '<p class="meta">Your study data and the connection to your other devices stay as they are.</p>' +
+          '<div class="btn-row">' + syncButton('savetoken', 'Save the access key') + syncButton('hide', 'Cancel') + '</div>');
+      },
+      savetoken: function () {
+        run(PGRE.sync.replaceToken(value('sync-token-new')), hidePanel);
+        clear('sync-token-new');
+      },
+      paste: function () {
+        showPanel(syncField('sync-code', 'Pairing code', 'password', '') +
+          '<div class="btn-row">' + syncButton('repair', 'Use this code') + syncButton('hide', 'Cancel') + '</div>');
+      },
+      repair: function () { run(PGRE.sync.usePairingCode(value('sync-code')), hidePanel); },
+      off: function () {
+        if (!confirm('Disconnect this device? Its progress stays here and is no longer synced.')) return;
+        run(PGRE.sync.disconnect());
+      }
+    };
+
+    card.addEventListener('click', function (e) {
+      var b = e.target.closest && e.target.closest('[data-sync], [data-synccopy]');
+      if (!b || b.disabled) return;
+      var act = b.getAttribute('data-sync');
+      if (act) { ACT[act](); return; }
+      if (!confirm('Replace the progress on this device with this safety copy? The present state is kept as a new safety copy.')) return;
+      run(PGRE.sync.restoreSafetyCopy(Number(b.getAttribute('data-synccopy'))), function () {
+        PGRE.applyTheme(PGRE.store.state.settings.theme);
+        if (PGRE.refreshNavBadges) PGRE.refreshNavBadges();
+      });
+    });
+    var off = PGRE.sync.onChange(paint);
+    paint();
   }
 
   /* ——— Wiring ——— */
@@ -401,6 +625,8 @@ PGRE.views.settings = (function () {
         PGRE.toast('No automatic backup found.');
       }
     });
+
+    wireSync();
 
     if (PGRE.backup && typeof PGRE.backup.wireLibrary === 'function') {
       PGRE.backup.wireLibrary(document.getElementById('disk-backup-card'));

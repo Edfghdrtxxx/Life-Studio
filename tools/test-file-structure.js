@@ -19,6 +19,7 @@ function checkRepoStructure() {
     '.gitignore',
     '.agents',
     '.no-mistakes.yaml',
+    '.nojekyll',
     '99_System',
     'AGENTS.md',
     'CLAUDE.md',
@@ -27,12 +28,15 @@ function checkRepoStructure() {
     'css',
     '20_docs',
     'fonts',
+    'icons',
     'index.html',
     'js',
+    'manifest.webmanifest',
     'node_modules',
     'package-lock.json',
     'package.json',
     'simulations',
+    'sw.js',
     'tools',
     'vendor'
   ]);

@@ -337,11 +337,12 @@ PGRE.views.analytics = (function () {
         var shown = PGRE.examEngine.scaleDisplay(x);
         if (shown && shown.scaled != null) scaled = shown.scaled;
       }
+      // A sitting can come from another device: its values are text here.
       html += '<tr>' +
-        '<td>' + date + '</td>' +
-        '<td>' + fmtFormat(x.format) + '</td>' +
-        '<td class="an-num">' + raw + '</td>' +
-        '<td class="an-num">' + (scaled != null ? scaled : '—') + '</td>' +
+        '<td>' + ui.esc(date) + '</td>' +
+        '<td>' + ui.esc(fmtFormat(x.format)) + '</td>' +
+        '<td class="an-num">' + ui.esc(raw) + '</td>' +
+        '<td class="an-num">' + (scaled != null ? ui.esc(scaled) : '—') + '</td>' +
         '<td>' + (wt ? ui.monogram(wt) + ' <span class="an-td-topic">' + ui.esc(wt.name) + '</span>' : '—') + '</td>' +
         '<td><a href="#/exam/review/' + ui.esc(x.id) + '">Review →</a></td>' +
       '</tr>';

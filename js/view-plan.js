@@ -163,11 +163,13 @@ PGRE.views.plan = (function () {
       var pct = x.total ? Math.round(100 * x.raw / x.total) : 0;
       var scale = PGRE.examEngine.scaleDisplay ? PGRE.examEngine.scaleDisplay(x)
         : { scaled: x.scaledEst, official: !!x.scaledOfficial };
+      // Every value is the sitting's own, and a sitting can come from another device.
       return '<a class="exam-hist-row" href="#/exam/review/' + ui.esc(x.id) + '">' +
         '<span class="exam-hist-when">' + ui.esc(fmtDate(x.submittedAt)) + '</span>' +
-        '<span class="chip">' + ui.esc(PGRE.examEngine.FORMAT_META[x.format].label) + '</span>' +
-        '<span class="exam-hist-score">' + x.raw + ' / ' + x.total + ' · ' + pct + '%</span>' +
-        '<span class="exam-hist-scaled">' + (scale.official ? '' : '~') + scale.scaled + ' scaled</span>' +
+        '<span class="chip">' + ui.esc(Object.prototype.hasOwnProperty.call(PGRE.examEngine.FORMAT_META, x.format)
+          ? PGRE.examEngine.FORMAT_META[x.format].label : 'Other format') + '</span>' +
+        '<span class="exam-hist-score">' + ui.esc(x.raw) + ' / ' + ui.esc(x.total) + ' · ' + ui.esc(pct) + '%</span>' +
+        '<span class="exam-hist-scaled">' + (scale.official ? '' : '~') + ui.esc(scale.scaled) + ' scaled</span>' +
         '</a>';
     }).join('');
     html += '<div class="ls-grid2">' +

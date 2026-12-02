@@ -265,6 +265,53 @@ PGRE.renderMarkdown = (function () {
   };
 })();
 
+/* Markup in the text of a recall card keeps its ordinary tags, classes,
+   styles, ids and data attributes (the book cards need <ul class="recall-list">,
+   <strong>, <sup>, <br>, <img>), but loses everything that can run a script:
+   the elements below go whole, every on* attribute goes, and an address that
+   starts with javascript:, vbscript: or data: goes. The student's own cards can
+   arrive from another device through sync (js/sync.js), so this is the second
+   wall behind the Content-Security-Policy of index.html. A text with nothing to
+   remove comes back exactly as it went in. */
+PGRE.scrubHTML = (function () {
+  var DROP = { applet: 1, base: 1, embed: 1, form: 1, frame: 1, frameset: 1, iframe: 1, link: 1, math: 1,
+               meta: 1, noembed: 1, noframes: 1, noscript: 1, object: 1, plaintext: 1, portal: 1, script: 1,
+               style: 1, svg: 1, template: 1, title: 1, xmp: 1 };
+  var URLS = { action: 1, formaction: 1, href: 1, src: 1, 'xlink:href': 1 };
+
+  function badUrl(v) {
+    return /^(javascript|vbscript|data):/.test(String(v).replace(/[\s\u0000-\u001f]+/g, '').toLowerCase());
+  }
+
+  function clean(node) {
+    var changed = false;
+    Array.prototype.slice.call(node.childNodes).forEach(function (child) {
+      if (child.nodeType !== 1) return;
+      if (DROP[child.tagName.toLowerCase()]) { node.removeChild(child); changed = true; return; }
+      Array.prototype.slice.call(child.attributes).forEach(function (a) {
+        var name = a.name.toLowerCase();
+        if (name.indexOf('on') === 0 || (URLS[name] && badUrl(a.value))) {
+          child.removeAttribute(a.name);
+          changed = true;
+        }
+      });
+      if (clean(child)) changed = true;
+    });
+    return changed;
+  }
+
+  return function (html) {
+    html = html == null ? '' : String(html);
+    if (html.indexOf('<') === -1 || typeof DOMParser === 'undefined') return html;
+    var doc = new DOMParser().parseFromString(html, 'text/html');
+    var changed = clean(doc.body);
+    // A <meta>, <style>, <base> or <title> before any text lands in the head;
+    // attributes of a <body> or <html> tag land on those elements.
+    if (doc.head.childNodes.length || doc.body.attributes.length || doc.documentElement.attributes.length) changed = true;
+    return changed ? doc.body.innerHTML : html;
+  };
+})();
+
 /* Enter as a page shortcut. A view that gives Enter its own meaning (next
    question) asks this first: true when the reader has moved focus onto a
    link, a button, or a band heading with Tab, so Enter must press that
@@ -516,7 +563,9 @@ PGRE.formulaTextHTML = function (text) {
 
   var parts = String(text).split(protectedPart);
   var codeDepth = 0;
-  return parts.map(function (part) {
+  // Card markup passes through on purpose; what could run a script does not
+  // (PGRE.scrubHTML above).
+  return PGRE.scrubHTML(parts.map(function (part) {
     if (!part) return part;
     if (part.charAt(0) === '<') {
       if (/^<(code|pre)\b/i.test(part)) codeDepth++;
@@ -525,7 +574,7 @@ PGRE.formulaTextHTML = function (text) {
     }
     if (/^(?:\$\$[\s\S]*\$\$|\\\[[\s\S]*\\\]|\\\([\s\S]*\\\)|\$[^$]*\$)$/.test(part)) return part;
     return codeDepth ? part : plain(part);
-  }).join('');
+  }).join(''));
 };
 /* Book-style equation number on a formula card's answer: KaTeX's own \tag puts
    "(2.1)" in the display block's right margin, so no CSS positioning is needed.
@@ -1634,6 +1683,7 @@ PGRE.boot = function () {
   window.addEventListener('hashchange', PGRE.route);
   PGRE.route();                 // first paint never waits on IndexedDB
   PGRE.contentDB.open();        // warm the connection in the background
+  if (PGRE.sync) PGRE.sync.start();   // does nothing unless a device was connected
 };
 
 window.addEventListener('unhandledrejection', function (e) {

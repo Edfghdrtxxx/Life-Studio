@@ -602,7 +602,8 @@ PGRE.srs = {
     // Append to the capped review log (bundle 2 — stats foundation). Guard: the
     // array may be absent on states saved before this key existed. op names
     // this grade for undoReview; prev is the card before this grade (null if
-    // it had no state). soft: 1 means this grade consumed a soft pin.
+    // it had no state) until slimReviewLog drops it. soft: 1 means this grade
+    // consumed a soft pin.
     var log = s.cardReviews || (s.cardReviews = []);
     var row = { d: this.today(), id: id, g: grade, ivl: prevIvl,
                 m: prevIvl >= this.matureDays() ? 1 : 0, n: hadState ? 1 : 0, op: op, prev: prev };
@@ -614,7 +615,73 @@ PGRE.srs = {
       this.foldReviewRows(log.slice(0, log.length - 8000));
       log.splice(0, log.length - 8000);
     }
+    // The whole log once a scheduling day (rows aged past yesterday since);
+    // otherwise only this card's row before this one, no longer its latest.
+    if (this._slimmedDay !== row.d) {
+      this.slimReviewLog(s);
+      this._slimmedDay = row.d;
+    } else {
+      var since = this.addDays(-1);
+      for (var j = log.length - 2; j >= 0; j--) {
+        var older = log[j];
+        if (!older || older.id !== id) continue;
+        if (typeof older.d === 'string' && older.d < since && Object.prototype.hasOwnProperty.call(older, 'prev')) delete older.prev;
+        break;
+      }
+    }
     return st;
+  },
+
+  /* A review row's `prev` (the card before the grade) serves only undo:
+     undoReview, which acts on a card's latest review alone, and the grade
+     preview of a committed review (view-formulas.js committedReviewRow). The
+     Study undo stack goes back up to ten presses within a session, so a
+     card graded twice can be undone twice: after the first undo the older
+     row is the latest. So `prev` stays on each card's latest row (by log
+     order, and the row its lastReviewOpId names) and on every row of today
+     and yesterday; every other row drops it. A phone keeps about 2.6 million
+     characters for the whole state (IPHONE-SYNC.md), and `prev` is two
+     thirds of a row: 8000 rows with it are 2.6 million characters alone.
+     Rows of one review (the same op) are one row: the first one stays. Runs
+     at the first grade of each scheduling day (gradeCard handles the card's
+     own older row at the others), at load and before a synced state is
+     saved; a second run changes nothing. Returns true when it changed the
+     log. */
+  slimReviewLog: function (st) {
+    st = st || PGRE.store.state;
+    var log = st && st.cardReviews;
+    if (!Array.isArray(log) || !log.length) return false;
+    var has = function (o, k) { return !!o && Object.prototype.hasOwnProperty.call(o, k); };
+    var cards = st.cards && typeof st.cards === 'object' ? st.cards : {};
+    var since = this.addDays(-1);
+    var seen = Object.create(null), last = Object.create(null), out = [], changed = false, i, row;
+    for (i = 0; i < log.length; i++) {
+      row = log[i];
+      if (row && typeof row === 'object' && typeof row.op === 'string' && row.op) {
+        if (seen[row.op]) { changed = true; continue; }
+        seen[row.op] = 1;
+      }
+      out.push(row);
+    }
+    for (i = 0; i < out.length; i++) {
+      row = out[i];
+      if (row && typeof row === 'object') last[String(row.id)] = i;
+    }
+    for (i = 0; i < out.length; i++) {
+      row = out[i];
+      if (!row || typeof row !== 'object' || !has(row, 'prev')) continue;
+      if (typeof row.d === 'string' && row.d >= since) continue;
+      if (last[String(row.id)] === i) continue;
+      var card = has(cards, row.id) ? cards[row.id] : null;
+      if (card && typeof card === 'object' && row.op && card.lastReviewOpId === row.op) continue;
+      delete row.prev;
+      changed = true;
+    }
+    if (out.length !== log.length) {
+      log.length = 0;
+      for (i = 0; i < out.length; i++) log.push(out[i]);
+    }
+    return changed;
   },
 
   /* Fold dropped cardReviews rows into state.reviewMonths —
@@ -643,8 +710,9 @@ PGRE.srs = {
   /* Undo the named review and no other. Returns { ok, opId, cardId, card }
      when that op is still the card's latest review. Returns null, and
      leaves cards, the log and softIds unchanged, when the write is refused,
-     the op is unknown, it was already undone, or a newer review (this tab
-     or a sibling) has superseded it. Does not save — the caller saves.
+     the op is unknown, it was already undone, a newer review (this tab
+     or a sibling) has superseded it, or its row no longer holds the card
+     before the grade (slimReviewLog). Does not save — the caller saves.
      card is the restored record, or null when the grade had created the card. */
   undoReview: function (opId) {
     if (!opId) return null;
@@ -662,6 +730,9 @@ PGRE.srs = {
     var row = log[idx];
     var card = s.cards && Object.prototype.hasOwnProperty.call(s.cards, row.id) ? s.cards[row.id] : null;
     if (card && card.lastReviewOpId && card.lastReviewOpId !== opId) return null;
+    // slimReviewLog dropped the card before this grade: the grade stands.
+    // Without that copy an undo would delete a schedule that existed before.
+    if (!Object.prototype.hasOwnProperty.call(row, 'prev') || (row.prev == null && row.n === 1)) return null;
     var prev = null;
     if (row.prev) {
       try { prev = JSON.parse(JSON.stringify(row.prev)); } catch (ePrev) { prev = null; }

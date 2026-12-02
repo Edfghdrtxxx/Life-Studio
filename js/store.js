@@ -215,6 +215,9 @@ PGRE.store = {
     var st = this.state;
     if (!st || !disk || typeof disk !== 'object') return;
     var isObj = function (v) { return !!v && typeof v === 'object' && !Array.isArray(v); };
+    // Own entries only: a key such as "toString" or "valueOf" must not find
+    // the member every object inherits, or the record is lost.
+    var has = function (o, k) { return !!o && Object.prototype.hasOwnProperty.call(o, k); };
 
     // append-only logs: union by identity, keep live order then unseen disk
     // entries appended after (chronological-ish).
@@ -237,22 +240,30 @@ PGRE.store = {
       // per field because two tabs can fold the same trimmed cardReviews rows.
       st.reviewMonths = isObj(st.reviewMonths) ? st.reviewMonths : {};
       for (var rm in disk.reviewMonths) {
+        if (!has(disk.reviewMonths, rm)) continue;
         var dm = disk.reviewMonths[rm];
         if (!isObj(dm)) continue;
-        var lm = st.reviewMonths[rm] || (st.reviewMonths[rm] = {});
+        var lm = (has(st.reviewMonths, rm) && st.reviewMonths[rm]) || (st.reviewMonths[rm] = {});
         for (var rs in dm) {
+          if (!has(dm, rs)) continue;
           var dsub = dm[rs];
           if (!isObj(dsub)) continue;
-          var lsub = lm[rs] || (lm[rs] = {});
+          var lsub = (has(lm, rs) && lm[rs]) || (lm[rs] = {});
           ['yR', 'yA', 'mR', 'mA'].forEach(function (f) {
             var v = dsub[f];
-            if (typeof v === 'number' && v > (lsub[f] || 0)) lsub[f] = v;
+            if (typeof v === 'number' && v > ((has(lsub, f) && lsub[f]) || 0)) lsub[f] = v;
           });
         }
       }
     }
     if (Array.isArray(disk.cardReviews)) {
-      st.cardReviews = unionArr(st.cardReviews || [], disk.cardReviews, J);
+      // A review is its op: the same row with and without `prev`
+      // (srs.slimReviewLog) is one row, and the copy without it stands.
+      var reviewId = function (r) { return r && r.op ? 'o' + r.op : J(r); };
+      var slim = Object.create(null);
+      disk.cardReviews.forEach(function (r) { if (r && r.op && !has(r, 'prev')) slim[r.op] = 1; });
+      (st.cardReviews || []).forEach(function (r) { if (r && r.op && slim[r.op] && has(r, 'prev')) delete r.prev; });
+      st.cardReviews = unionArr(st.cardReviews || [], disk.cardReviews, reviewId);
       // The same 8000-row cap srs.gradeCard keeps. The union puts the
       // sibling's rows after this tab's, so order by day (stable) before
       // keeping the newest. Rows that fall off fold into reviewMonths.
@@ -289,10 +300,13 @@ PGRE.store = {
     if (isObj(disk.tombstones)) {
       if (!isObj(st.tombstones)) st.tombstones = {};
       for (var tm in disk.tombstones) {
-        if (!isObj(st.tombstones[tm])) st.tombstones[tm] = {};
+        if (!has(disk.tombstones, tm)) continue;
+        if (!has(st.tombstones, tm) || !isObj(st.tombstones[tm])) st.tombstones[tm] = {};
         for (var tk in disk.tombstones[tm]) {
+          if (!has(disk.tombstones[tm], tk)) continue;
           var ts = disk.tombstones[tm][tk];
-          if (!st.tombstones[tm][tk] || ts > st.tombstones[tm][tk]) st.tombstones[tm][tk] = ts;
+          var tsHere = has(st.tombstones[tm], tk) ? st.tombstones[tm][tk] : undefined;
+          if (!tsHere || ts > tsHere) st.tombstones[tm][tk] = ts;
         }
       }
     }
@@ -381,21 +395,22 @@ PGRE.store = {
      'userCards'].forEach(function (k) {
       if (!isObj(disk[k])) return;
       if (!isObj(st[k])) st[k] = {};
-      var tombed = st.tombstones && st.tombstones[k];
+      var tombed = has(st.tombstones, k) ? st.tombstones[k] : null;
       for (var key in disk[k]) {
-        if (tombed && tombed[key]) {
+        if (!has(disk[k], key)) continue;
+        if (tombed && has(tombed, key) && tombed[key]) {
           var rt = recTs(k, disk[k][key]);
           if (!rt || rt <= tombed[key]) continue;      // stale copy — tombstone wins
           delete tombed[key];                          // newer record = re-add
         }
-        if (!(key in st[k]) || recNewer(k, disk[k][key], st[k][key])) st[k][key] = disk[k][key];
+        if (!has(st[k], key) || recNewer(k, disk[k][key], st[k][key])) st[k][key] = disk[k][key];
       }
     });
     for (var tm2 in TOMBED) {
-      var tb = st.tombstones && st.tombstones[tm2];
+      var tb = has(st.tombstones, tm2) ? st.tombstones[tm2] : null;
       if (!tb || !isObj(st[tm2])) continue;
       for (var tk2 in tb) {
-        if (!(tk2 in st[tm2])) continue;
+        if (!has(tb, tk2) || !has(st[tm2], tk2)) continue;
         var lts = recTs(tm2, st[tm2][tk2]);
         if (!lts || lts <= tb[tk2]) delete st[tm2][tk2]; // stale live copy
         else delete tb[tk2];                             // live re-add clears it
@@ -405,13 +420,16 @@ PGRE.store = {
     if (isObj(disk.achievements)) {
       if (!isObj(st.achievements)) st.achievements = {};
       for (var a in disk.achievements) {
-        if (!(a in st.achievements) || disk.achievements[a] < st.achievements[a]) st.achievements[a] = disk.achievements[a];
+        if (!has(disk.achievements, a)) continue;
+        if (!has(st.achievements, a) || disk.achievements[a] < st.achievements[a]) st.achievements[a] = disk.achievements[a];
       }
     }
     // studyLog: per-day max — summing would double-count two tabs open at once
     if (isObj(disk.studyLog)) {
       if (!isObj(st.studyLog)) st.studyLog = {};
-      for (var d in disk.studyLog) st.studyLog[d] = Math.max(st.studyLog[d] || 0, disk.studyLog[d]);
+      for (var d in disk.studyLog) {
+        if (has(disk.studyLog, d)) st.studyLog[d] = Math.max((has(st.studyLog, d) && st.studyLog[d]) || 0, disk.studyLog[d]);
+      }
     }
 
     // counters / monotonic scalars
@@ -563,7 +581,8 @@ PGRE.store = {
     if (isObj(disk.packReceipts)) {
       if (!isObj(st.packReceipts)) st.packReceipts = {};
       for (var pk in disk.packReceipts) {
-        var dPk = disk.packReceipts[pk], lPk = st.packReceipts[pk];
+        if (!has(disk.packReceipts, pk)) continue;
+        var dPk = disk.packReceipts[pk], lPk = has(st.packReceipts, pk) ? st.packReceipts[pk] : undefined;
         if (!lPk || ((dPk && dPk.completedAt) || '') > ((lPk && lPk.completedAt) || '')) {
           st.packReceipts[pk] = dPk;
         }
@@ -586,6 +605,27 @@ PGRE.store = {
   tombstone: function (map, key) {
     var t = this.state.tombstones || (this.state.tombstones = {});
     (t[map] || (t[map] = {}))[key] = new Date().toISOString();
+    if (map === 'userCards') this._dropDeadUserCards();
+  },
+
+  /* Where an id absent from the deck is kept (formulaDeck, 'contentFile'), a
+     deleted card of the student's own is known to be gone: it leaves today's
+     list and the saved session here. */
+  _dropDeadUserCards: function () {
+    var st = this.state, dead = st.tombstones && st.tombstones.userCards, changed = false;
+    if (!dead || !(PGRE.pwa && PGRE.pwa.enabled)) return false;
+    function gone(id) {
+      return Object.prototype.hasOwnProperty.call(dead, id) &&
+        !(st.userCards && Object.prototype.hasOwnProperty.call(st.userCards, id));
+    }
+    [[st.formulaDay, 'reviewIds'], [st.formulaDay, 'newIds'], [st.formulaDay, 'softIds'],
+      [st.formulaStudy, 'queueIds']].forEach(function (p) {
+      var list = p[0] && p[0][p[1]];
+      if (!Array.isArray(list) || !list.some(gone)) return;
+      p[0][p[1]] = list.filter(function (id) { return !gone(id); });
+      changed = true;
+    });
+    return changed;
   },
   untombstone: function (map, key) {
     var t = this.state.tombstones && this.state.tombstones[map];
@@ -664,7 +704,7 @@ PGRE.store = {
     for (var op in extra) {
       if (!Object.prototype.hasOwnProperty.call(extra, op)) continue;
       var inc = extra[op];
-      var have = into[op];
+      var have = Object.prototype.hasOwnProperty.call(into, op) ? into[op] : undefined;
       if (!have || (Number(inc && inc.at) || 0) >= (Number(have && have.at) || 0)) into[op] = inc;
     }
   },
@@ -777,6 +817,7 @@ PGRE.store = {
     } else if (this._normalizeFormulaDayArrays(st.formulaDay, st.cards).changed) {
       changed = true;
     }
+    if (this._dropDeadUserCards()) changed = true;
     // Pins saved before softHold existed get the hold here, so the study
     // Undo snapshot (taken before gradeCard) still carries it. A card
     // already studied today is left alone: stamping it would put the card
@@ -838,22 +879,86 @@ PGRE.store = {
     if (!disk || typeof disk !== 'object' || !this.state) return;
     var diskEpoch = disk._epoch || 0, liveEpoch = this.state._epoch || 0;
     if (diskEpoch > liveEpoch) {
+      var adopted = disk._sync ? JSON.stringify(disk) : null;
       this.state = disk;
       this.migrate();
+      if (adopted) this._noteTab(disk._sync, adopted);
     } else if (diskEpoch === liveEpoch) {
-      if ((disk._rev || 0) > (this.state._rev || 0)) this._mergeFromDisk(disk);
-      else return; // stale or own echo — nothing to absorb
+      if (!((disk._rev || 0) > (this.state._rev || 0))) return; // stale or own echo — nothing to absorb
+      if (disk._sync || this.state._sync) this._mergeSyncedTab(disk);
+      else this._mergeFromDisk(disk);
     } else {
       return; // our epoch is ahead; disk is pre-reset leftovers
     }
     this.state._rev = Math.max(this.state._rev || 0, disk._rev || 0);
     try { this.normalizeRecallState(); } catch (eNorm) { /* nested repair must not break adopt */ }
-    // timer.js owns PGRE.onStateAdopted (single assignment). Subscribers
-    // coexist with that hook; neither replaces the other.
+    this._notifyAdopted();
+  },
+
+  /* Sync between devices (js/sync.js) keeps `_sync` in the state: what this
+     device last agreed on with the other devices. It is only true together
+     with the counters of the same write. The merge above takes the maximum of
+     a counter: a tab that still shows an older number plus its own change
+     would keep the number the other devices sent and lose its own change, so
+     tabs of a synced browser merge three-way (js/sync-merge.js). That needs
+     the newest text both tabs were made from: `_sync.w` lists the newest
+     writes a text was made from, `_tabTexts` the last texts of this tab. */
+  _mergeSyncedTab: function (disk) {
+    var live = this.state, text = JSON.stringify(disk);
+    if (!PGRE.syncMerge) {
+      this._mergeFromDisk(disk);
+      delete live._sync; // no agreement is safe (the device joins again); a wrong one is not
+      return;
+    }
+    PGRE.syncMerge.mergeTabs(live, disk, this._tabTexts || []);
+    this._noteTab(disk._sync, text);
+  },
+
+  _tabTexts: null, // session-only: the last texts this tab wrote or read
+
+  /* Several, because rollback() goes back to an older one, and because two
+     tabs that write in the same instant only share an older one. */
+  _noteTab: function (sync, text) {
+    if (!sync || !sync.w) return;
+    this._tabTexts = (this._tabTexts || []).concat([{ w: sync.w[0], line: sync.w, text: text }]).slice(-8);
+  },
+
+  _stampWrite: function (sync) {
+    var out = {};
+    for (var k in sync) if (Object.prototype.hasOwnProperty.call(sync, k)) out[k] = sync[k];
+    out.w = [Math.random().toString(36).slice(2, 8)].concat(Array.isArray(sync.w) ? sync.w : []).slice(0, 64);
+    return out;
+  },
+
+  /* The state, or its text, without what belongs to this device's sync. For
+     every copy that leaves the browser (export, disk backup). */
+  withoutSync: function (st) {
+    if (!st || !Object.prototype.hasOwnProperty.call(st, '_sync')) return st;
+    var out = {};
+    for (var k in st) if (Object.prototype.hasOwnProperty.call(st, k) && k !== '_sync') out[k] = st[k];
+    return out;
+  },
+  withoutSyncText: function (text) {
+    if (typeof text !== 'string' || text.indexOf('"_sync"') === -1) return text;
+    try { return JSON.stringify(this.withoutSync(JSON.parse(text))); } catch (e) { return text; }
+  },
+
+  /* A deliberate wipe or restore must not reach the other devices by itself:
+     the state then holds this mark instead of an agreement, and Settings asks
+     what should happen. `prev` is the `_sync` of the state before. */
+  _pausedSync: function (prev) {
+    if (!prev || !(prev.base || prev.paused)) return null;
+    return { v: 1, dev: prev.dev, n: prev.n, seen: prev.seen, gen: prev.gen, w: prev.w, paused: 'wipe' };
+  },
+
+  /* timer.js owns PGRE.onStateAdopted (single assignment). Subscribers
+     coexist with that hook; neither replaces the other. quiet: repaint the
+     clock only, leave the page the student is working on alone. */
+  _notifyAdopted: function (quiet) {
     if (typeof PGRE.onStateAdopted === 'function') {
       try { PGRE.onStateAdopted(); } catch (e) { /* repaint hook must not break persist */ }
     }
-    var subs = PGRE._stateAdoptedSubs;
+    var subs = quiet ? null : PGRE._stateAdoptedSubs;
     if (subs && subs.length) {
       for (var si = 0; si < subs.length; si++) {
         try { if (typeof subs[si] === 'function') subs[si](); } catch (eSub) { /* one listener must not block the rest */ }
@@ -893,6 +998,7 @@ PGRE.store = {
       if (raw && (!this.state || typeof this.state !== 'object' || Array.isArray(this.state))) {
         throw new Error('State is not an object');
       }
+      this._noteTab(this.state._sync, raw);
     } catch (e) {
       console.warn('State unreadable, starting fresh.', e);
       this._stashCorrupt(raw);
@@ -931,6 +1037,11 @@ PGRE.store = {
     try {
       if (this.normalizeRecallState()) this.save();
     } catch (eNorm) { console.warn('Recall state normalize skipped', eNorm); }
+    // One row per review, and `prev` only where an undo can use it, so the
+    // state a phone has to hold shrinks too (srs.slimReviewLog).
+    try {
+      if (PGRE.srs && PGRE.srs.slimReviewLog && PGRE.srs.slimReviewLog(this.state)) this.save();
+    } catch (eSlim) { console.warn('Review log slimming skipped', eSlim); }
     // ITEM 5 — one-time Easy-interval recompute. Runs AFTER the try/catch so it
     // never trips the corruption-recovery path, and after migrate() has
     // backfilled settings.examDate. PGRE.srs is fully loaded before boot calls
@@ -989,8 +1100,11 @@ PGRE.store = {
     else if (PGRE.normalizeTheme) st.settings.theme = PGRE.normalizeTheme(st.settings.theme);
   },
 
-  /* Returns true when the state reached localStorage. */
-  save: function () {
+  /* Returns true when the state reached localStorage. opts.trial: a write
+     that may be refused without saying so (js/sync.js, a synced state that
+     does not fit): a refusal leaves canWrite() and the warning as they were,
+     because the state on disk is still the last one saved. */
+  save: function (opts) {
     try {
       // Absorb a sibling tab's newer write before overwriting: without this
       // read-merge-write a stale heap clobbers work recorded in another tab.
@@ -1005,13 +1119,30 @@ PGRE.store = {
       // _rev and merges it.
       var nextRev = (this.state._rev || 0) + 1;
       this.state._rev = nextRev;
-      var blob;
+      // `blob` is what this browser keeps; `clean` is the same without what
+      // belongs to this device's sync. Without sync they are one text.
+      if (this.state._sync && PGRE.sync && !PGRE.sync.owns(this.state._sync)) delete this.state._sync;
+      var sync = this.state._sync && this._stampWrite(this.state._sync);
+      var blob, clean;
       try {
-        blob = JSON.stringify(this.state);
-        localStorage.setItem(this.KEY, blob);
+        clean = JSON.stringify(this.withoutSync(this.state));
+        blob = sync ? clean.slice(0, -1) + ',"_sync":' + JSON.stringify(sync) + '}' : clean;
+        try {
+          localStorage.setItem(this.KEY, blob);
+        } catch (full) {
+          // A phone has room for about 2.6 million characters: the extra
+          // browser copy gives way to the study data itself.
+          if (!sync) throw full;
+          localStorage.removeItem(this.KEY + '-backup');
+          localStorage.setItem(this.KEY, blob);
+        }
       } catch (we) {
         this.state._rev = nextRev - 1;
         throw we;
+      }
+      if (sync) {
+        this.state._sync = sync;
+        this._noteTab(sync, blob);
       }
       if (this._persistFailed) {
         this._persistFailed = false;
@@ -1022,16 +1153,20 @@ PGRE.store = {
         && PGRE.backup.hasVerifiedSnapshot();
       if (!diskVerified && this.state._rev % 20 === 0) {
         try {
-          localStorage.setItem(this.KEY + '-backup', blob);
+          localStorage.setItem(this.KEY + '-backup', clean);
         } catch (be) { /* browser copy is best-effort — do not flip _persistFailed */ }
       }
       try {
         if (PGRE.backup && typeof PGRE.backup.noteCommitted === 'function') {
-          PGRE.backup.noteCommitted(blob);
+          PGRE.backup.noteCommitted(clean);
         }
       } catch (snapErr) { /* disk backup is best-effort — do not flip _persistFailed */ }
+      try {
+        if (PGRE.sync) PGRE.sync.noteSaved();
+      } catch (syncErr) { /* sync is best-effort — do not flip _persistFailed */ }
       return true;
     } catch (e) {
+      if (opts && opts.trial) return false;
       console.error('Could not persist state', e);
       if (!this._persistFailed) {
         this._persistFailed = true;
@@ -1079,14 +1214,26 @@ PGRE.store = {
 
   reset: function () {
     var epoch = this._maxEpoch() + 1;
+    var paused = this._pausedSync(this.state && this.state._sync);
+    var markers = paused && this.state.migrations;
     this.state = this.defaults();
     this.state._epoch = epoch; // higher epoch forces siblings to adopt wholesale
     this.state._rev = 0;
+    if (paused) {
+      this.state._sync = paused;
+      // Without its one-shot markers the next load() would wipe the cards once
+      // more, also the ones the other devices get from here.
+      if (markers && typeof markers === 'object') this.state.migrations = markers;
+    }
     this.save();
   },
 
   resetFormulaCards: function () {
     if (!this.state) return;
+    if (this.state._sync) {
+      this.state._sync = this._pausedSync(this.state._sync);
+      if (!this.state._sync) delete this.state._sync;
+    }
     this.state.cards = {};
     this.state.cardReviews = [];
     this.state.formulaDay = null;
@@ -1135,10 +1282,27 @@ PGRE.store = {
       String(d.getDate()).padStart(2, '0');
   },
 
-  /* Reset the today-counters when the calendar day changes. */
+  /* True when `day` is one or two days after `t` (default: today()). Another
+     device in a time zone ahead of this one (China and Japan), or with its
+     clock a little ahead, already studies on that day, and sync brings its
+     day here (js/sync-merge.js mergeToday: the later day stands). Further
+     ahead is a wrong clock, not a time zone. */
+  dayAhead: function (day, t) {
+    var n = function (s) {
+      var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(typeof s === 'string' ? s : '');
+      return m ? Math.round(Date.UTC(+m[1], +m[2] - 1, +m[3]) / 86400000) : NaN;
+    };
+    var gap = n(day) - n(t || this.today());
+    return gap >= 1 && gap <= 2;
+  },
+
+  /* Reset the today-counters when the calendar day changes. A day a little
+     ahead of this device's (dayAhead) is kept: resetting it would send this
+     device's earlier day back, and the devices would undo each other. This
+     device's answers then count on that day. */
   rollDay: function () {
     var t = this.today();
-    if (this.state.today.date !== t) {
+    if (this.state.today.date !== t && !this.dayAhead(this.state.today.date, t)) {
       this.state.today = { date: t, answered: 0, correct: 0, run: 0, bestRun: 0,
                            topics: [], planTasks: 0, notesVisited: false, claimed: [],
                            examAnswered: 0,
@@ -1151,26 +1315,36 @@ PGRE.store = {
      an explicit 'YYYY-MM-DD' lets a focus session that straddled local midnight
      re-touch the earlier day it credited (js/timer.js) so that day still lands
      in daysActive and keeps the streak intact. Call earlier days before later
-     ones so the streak counter chains correctly. */
+     ones so the streak counter chains correctly. A later study day known
+     already (another device ahead in its time zone, see dayAhead) stays the
+     last one: this day joins the run of study days that ends there. */
   touchDay: function (day) {
     var t = day || this.today();
     if (this.state.daysActive.indexOf(t) === -1) {
       this.state.daysActive.push(t);
       var s = this.state.streak;
-      if (s.lastDay === this.dayBefore(t)) s.current += 1;
-      else if (s.lastDay !== t) s.current = 1;
-      s.lastDay = t;
+      if (this.dayAhead(s.lastDay, t)) {
+        var had = Object.create(null), run = 0, d = s.lastDay;
+        this.state.daysActive.forEach(function (x) { had[x] = 1; });
+        while (had[d] && run < 100000) { run++; d = this.dayBefore(d); }
+        if (run > s.current) s.current = run;
+      } else {
+        if (s.lastDay === this.dayBefore(t)) s.current += 1;
+        else if (s.lastDay !== t) s.current = 1;
+        s.lastDay = t;
+      }
       if (s.current > s.best) s.best = s.current;
     }
     // secret: eve of battle
     if (t === '2026-10-27') this.state.flags.eveOfBattle = true;
   },
 
-  /* Streak shown on the dashboard: broken if the last study day is older than yesterday. */
+  /* Streak shown on the dashboard: broken if the last study day is older than
+     yesterday. A last study day a little ahead (dayAhead) counts as today. */
   liveStreak: function () {
     var s = this.state.streak;
     if (!s.lastDay) return 0;
-    if (s.lastDay === this.today() || s.lastDay === this.yesterday()) return s.current;
+    if (s.lastDay === this.today() || s.lastDay === this.yesterday() || this.dayAhead(s.lastDay)) return s.current;
     return 0;
   },
 
@@ -1180,7 +1354,7 @@ PGRE.store = {
   },
 
   exportJSON: function () {
-    return JSON.stringify(this.state, null, 2);
+    return JSON.stringify(this.withoutSync(this.state), null, 2);
   },
 
   importJSON: function (text) {
@@ -1197,6 +1371,10 @@ PGRE.store = {
       if (Array.isArray(d[k]) ? !Array.isArray(obj[k]) : (isObj(d[k]) && !isObj(obj[k]))) throw err;
     }
     var prev = this.state; // keep the live state so a failed migrate rolls back
+    // Another device's agreement in the file means nothing here.
+    delete obj._sync;
+    var paused = this._pausedSync(prev && prev._sync);
+    if (paused) obj._sync = paused;
     this.state = obj;
     // a restore replaces the dataset wholesale — bump epoch past live, disk,
     // and the imported blob so sibling tabs adopt instead of merging back
@@ -1422,6 +1600,10 @@ PGRE.formulaDeck = function () {
     if (sources.formulas !== 'present') missing.push('formulas');
     if (sources.bookLists !== 'present') missing.push('bookLists');
     if (indexedDB === 'unavailable' || indexedDB === 'error') missing.push('indexedDB');
+    // A device with an imported question file: the file can be older than the
+    // Mac's bank, so a card absent here may exist. Its id must not leave
+    // today's list, which the devices share.
+    if (PGRE.pwa && PGRE.pwa.enabled) missing.push('contentFile');
     PGRE.formulaDeckStatus = {
       sources: sources,
       missing: missing,

@@ -987,6 +987,14 @@ PGRE.views.dashboard = (function () {
     var fresh = !(s.attempts && s.attempts.length) &&
                 !(s.cardReviews && s.cardReviews.length) &&
                 !(s.xp || 0);
+    if (fresh && window.location && window.location.protocol !== 'file:') {
+      return '<div class="ls-notice warn"><b>This device has no saved progress yet.</b> ' +
+        'To bring in your progress, pair this device in Settings, under “Sync between devices”. ' +
+        'Questions and book cards come from a file: import it in the Library' +
+        (PGRE.pwa && PGRE.pwa.enabled ? ', under “Question bank on this device”.' : '.') +
+        '<div class="btn-row" style="margin-top:10px"><a class="btn btn-ghost btn-sm" href="#/settings">Pair in Settings</a>' +
+        '<a class="btn btn-ghost btn-sm" href="#/library">Import in Library</a></div></div>';
+    }
     if (fresh) {
       return '<div class="ls-notice warn"><b>This address has no saved progress.</b> ' +
         'The studio keeps progress separately for each address: a <code>file://</code> page, ' +
@@ -1322,8 +1330,8 @@ PGRE.views.dashboard = (function () {
       s.log.slice(0, 6).forEach(function (e) {
         html += '<li><span class="act-dot act-' + ui.esc(e.kind) + '" aria-hidden="true"></span>' +
           '<span class="act-text">' + ui.esc(e.text) + '</span>' +
-          (e.xp ? '<span class="act-xp">+' + e.xp + ' XP</span>' : '') +
-          '<span class="act-time">' + ui.timeAgo(e.ts) + '</span></li>';
+          (e.xp ? '<span class="act-xp">+' + ui.esc(e.xp) + ' XP</span>' : '') +
+          '<span class="act-time">' + ui.esc(ui.timeAgo(e.ts)) + '</span></li>';
       });
       html += '</ul>';
     }

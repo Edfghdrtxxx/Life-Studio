@@ -125,6 +125,7 @@ PGRE.backup = (function () {
   }
 
   function postSnapshot(blob) {
+    if (PGRE.store && PGRE.store.withoutSyncText) blob = PGRE.store.withoutSyncText(blob);
     if (!blob) return Promise.resolve({ ok: false, error: 'no committed progress to copy' });
     if (!token()) return Promise.resolve({ ok: false, error: 'set a backup token on the Library page' });
     if (typeof window.fetch !== 'function') {

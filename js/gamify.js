@@ -14,8 +14,16 @@ PGRE.gamify = {
   levelThreshold: function (n) { return 50 * n * (n - 1); },
 
   levelInfo: function (xp) {
+    // The highest n with levelThreshold(n) <= xp, solved for n and corrected
+    // by one step for rounding. A loop once per level never ended for a huge
+    // xp (a synced state can carry any number) and froze Today.
     var n = 1;
-    while (this.levelThreshold(n + 1) <= xp) n++;
+    if (xp >= 100) {
+      n = Math.floor((1 + Math.sqrt(1 + xp / 12.5)) / 2);
+      if (!isFinite(n)) n = 1;
+      else if (this.levelThreshold(n) > xp) n--;
+      else if (this.levelThreshold(n + 1) <= xp) n++;
+    }
     var cur = this.levelThreshold(n);
     var next = this.levelThreshold(n + 1);
     var title = this.LEVEL_TITLES[Math.min(n - 1, this.LEVEL_TITLES.length - 1)];
@@ -602,8 +610,10 @@ PGRE.gamify = {
 
   /* Award bonuses for challenges that just crossed the line. */
   checkChallenges: function () {
-    var td = PGRE.store.state.today;
+    // todaysChallenges() rolls the day first: read today after it, or a claim
+    // lands in the day that was just replaced and is paid again.
     var list = this.todaysChallenges();
+    var td = PGRE.store.state.today;
     var self = this;
     list.forEach(function (c) {
       if (c.done && !c.claimed) {

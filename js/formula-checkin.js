@@ -50,10 +50,22 @@ PGRE.formulaCheckIn = (function () {
     return typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day);
   }
 
+  /* `day` is one or two days after `today`: another device, in a time zone
+     ahead of this one or with its clock a little ahead, checked in on its
+     day already, and sync brought it here. Like store.dayAhead. */
+  function dayAhead(day, today) {
+    if (!isValidDay(day) || !isValidDay(today)) return false;
+    var n = function (s) { var p = s.split('-'); return Math.round(Date.UTC(+p[0], +p[1] - 1, +p[2]) / 86400000); };
+    var gap = n(day) - n(today);
+    return gap >= 1 && gap <= 2;
+  }
+
   /* Pure transition: prior state + today → next state + claim flags.
      Same-day re-claim → claimed false, state unchanged, no bonus.
      Consecutive (lastDay === dayBefore(today)) → current += 1.
-     Gap or first claim → current = 1. best is monotonic. */
+     Gap or first claim → current = 1. best is monotonic.
+     A check-in a day or two ahead (dayAhead) counts as today's: no second
+     bonus, and the later day stays the last one. */
   function apply(prior, today) {
     var s = coerce(prior);
     if (!isValidDay(today)) {
@@ -62,7 +74,7 @@ PGRE.formulaCheckIn = (function () {
         checkedToday: false, current: s.current, best: s.best, lastDay: s.lastDay
       };
     }
-    if (s.lastDay === today) {
+    if (s.lastDay === today || dayAhead(s.lastDay, today)) {
       return {
         next: s, claimed: false, bonus: 0,
         checkedToday: true, current: s.current, best: s.best, lastDay: s.lastDay
@@ -84,14 +96,14 @@ PGRE.formulaCheckIn = (function () {
   function liveStreak(prior, today) {
     var s = coerce(prior);
     if (!s.lastDay || !isValidDay(today)) return 0;
-    if (s.lastDay === today) return s.current;
+    if (s.lastDay === today || dayAhead(s.lastDay, today)) return s.current;
     if (s.lastDay === dayBefore(today)) return s.current;
     return 0;
   }
 
   function statusFrom(prior, today) {
     var s = coerce(prior);
-    var checked = isValidDay(today) && s.lastDay === today;
+    var checked = isValidDay(today) && (s.lastDay === today || dayAhead(s.lastDay, today));
     return {
       checkedToday: checked,
       current: liveStreak(s, today),

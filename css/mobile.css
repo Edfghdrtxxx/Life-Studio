@@ -1,0 +1,336 @@
+/* Phone-only layout fixes (loaded last of the app styles).
+   Every rule sits inside `@media screen and (pointer: coarse)`: a device
+   whose main pointer is a finger. A Mac never matches it, at any window
+   width, so nothing here can change the Mac page. No rule restyles the app:
+   each one makes a control reachable, big enough to tap, or not cut off. */
+
+/* ——— 1. Text size and touch behaviour ——— */
+@media screen and (pointer: coarse) {
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+
+  /* iOS zooms the page in when a focused field is under 16 px and does not
+     zoom back. !important beats the many per-field sizes (.focus-custom-in,
+     .sbs-input, .nb-note, #iweek-range-custom, ...). */
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"],
+            [type="color"], [type="button"], [type="submit"]),
+  select,
+  textarea { font-size: 16px !important; }
+
+  /* No double-tap zoom on controls: quick repeated taps stay taps. */
+  a, button, summary, label, select, input,
+  [role="button"], .choice, .fcard, .srow, .browse-row { touch-action: manipulation; }
+
+  /* A swipe that starts on a card's 3D picture scrolls the page; a sideways
+     drag still turns the picture. */
+  .card-diagram-host:not(.ptc-lab),
+  .card-diagram-host:not(.ptc-lab) canvas { touch-action: pan-y; }
+
+  /* There is no keyboard to hint at. */
+  .key-hint,
+  .practice-keys { display: none; }
+}
+
+/* ——— 2. Notch and home indicator ———
+   calc(existing + env()): with an inset of 0 the layout is the same as
+   without these rules. */
+@media screen and (pointer: coarse) {
+  #topbar { padding-top: env(safe-area-inset-top); }
+  #view { padding-bottom: calc(60px + env(safe-area-inset-bottom)); }
+  .sbs-panel { max-height: calc(var(--sbs-room, 80vh) - env(safe-area-inset-bottom)); }
+  .build-start-card { bottom: calc(16px + env(safe-area-inset-bottom)); }
+  #toasts {
+    bottom: calc(22px + env(safe-area-inset-bottom));
+    right: calc(22px + env(safe-area-inset-right));
+    /* the empty room around a toast, and a toast on its way out, let taps
+       through to the page below */
+    pointer-events: none;
+  }
+  .toast.show { pointer-events: auto; }
+  .focus-zen-exit {
+    top: calc(16px + env(safe-area-inset-top));
+    right: calc(16px + env(safe-area-inset-right));
+  }
+  .viz-modal-backdrop {
+    height: 100dvh;
+    padding: calc(0.6rem + env(safe-area-inset-top)) calc(0.6rem + env(safe-area-inset-right))
+             calc(0.6rem + env(safe-area-inset-bottom)) calc(0.6rem + env(safe-area-inset-left));
+  }
+  .viz-modal-window { max-height: 100%; }
+
+  /* Exam room: it hides the top bar, so it needs its own insets. */
+  .exam-room {
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  }
+  .exam-navrow { padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+  .exam-overlay {
+    padding: calc(24px + env(safe-area-inset-top)) calc(24px + env(safe-area-inset-right))
+             calc(24px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left));
+  }
+  .exam-table-card {
+    padding-top: calc(16px + env(safe-area-inset-top));
+    padding-bottom: calc(20px + env(safe-area-inset-bottom));
+    padding-left: calc(20px + env(safe-area-inset-left));
+  }
+
+  /* A long sideways phone (above 860 px) keeps the fixed sidebar. */
+  #sidebar {
+    height: 100dvh;
+    padding-top: calc(22px + env(safe-area-inset-top));
+    padding-bottom: calc(18px + env(safe-area-inset-bottom));
+    padding-left: calc(14px + env(safe-area-inset-left));
+    width: calc(276px + env(safe-area-inset-left));
+    min-width: calc(276px + env(safe-area-inset-left));
+  }
+  .topbar-inner { padding-right: calc(40px + env(safe-area-inset-right)); }
+  #view { padding-right: calc(40px + env(safe-area-inset-right)); }
+
+  /* The page-width button sits in the strip the notch takes, and the page
+     already fills a phone. The slider stays in Settings. */
+  .width-quick { display: none; }
+}
+@media screen and (pointer: coarse) and (min-width: 861px) {
+  /* Sidebar folded away: the page itself reaches the notch side. */
+  body.sidebar-folded .topbar-inner,
+  body.sidebar-folded #view { padding-left: calc(40px + env(safe-area-inset-left)); }
+}
+@media screen and (pointer: coarse) and (min-width: 861px) and (max-width: 1000px) {
+  /* A long sideways phone: the bar has no room left for the page trail, which
+     was squeezed into a column that made the bar three times as tall. */
+  .breadcrumbs { display: none; }
+}
+@media screen and (pointer: coarse) and (max-width: 860px) {
+  body #sidebar {
+    height: 100dvh;
+    width: min(calc(280px + env(safe-area-inset-left)), 86vw);
+    min-width: 0;
+    padding: calc(26px + env(safe-area-inset-top)) 16px
+             calc(16px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
+  }
+  .topbar-inner {
+    padding-left: calc(12px + env(safe-area-inset-left));
+    padding-right: calc(12px + env(safe-area-inset-right));
+  }
+  #view {
+    padding-left: calc(16px + env(safe-area-inset-left));
+    padding-right: calc(16px + env(safe-area-inset-right));
+  }
+  .wiki-frame { height: calc(100dvh - 172px - env(safe-area-inset-top)); }
+  .focus-page { min-height: calc(100dvh - 200px); }
+  body.focus-zen .focus-page { min-height: 100dvh; }
+}
+@media screen and (pointer: coarse) and (max-width: 480px) {
+  /* under the top bar, so a message never covers its buttons */
+  #toasts { bottom: auto; top: calc(64px + env(safe-area-inset-top)); }
+}
+
+/* ——— 3. Tap targets: 44 px on the controls the daily flows use ——— */
+@media screen and (pointer: coarse) {
+  .btn,
+  .btn.btn-sm,
+  .similar-problem-btn.btn,
+  .flash-tab,
+  .filter-btn,
+  .focus-chip,
+  .subj-chip,
+  .browse-tab,
+  .fs-eg,
+  .viz-filter-chip,
+  .viz-info-tab-btn,
+  .viz-params-btn,
+  .viz-open-strip .btn.viz-nav-btn,
+  .cv-subnav-link,
+  .cv-mode-btn,
+  .seg button,
+  .miss-expand,
+  .parked-btn,
+  .parked-dismiss,
+  .parked-continue,
+  .parked-ignore,
+  .sidebar-foot-link,
+  #sidebar-nav a,
+  #theme-toggle,
+  .focus-toggle,
+  .focus-open,
+  .srow,
+  .sbs-row,
+  li[role="button"] { min-height: 44px; }
+  .topbar-brand { min-height: 44px; }
+  .cv-subnav-link { display: inline-flex; align-items: center; }
+  .build-chip { align-items: center; }
+  .focus-zen-exit,
+  .picker-ch-toggle,
+  .picker-selall { min-height: 44px; }
+  .picker-selall { min-width: 44px; justify-content: flex-end; }
+  .pick-cart-rm,
+  .sbs-clear { width: 44px; height: 44px; }
+  .topbar-arrow,
+  .parked-caret,
+  .nb-star,
+  .viz-close-btn { min-width: 44px; min-height: 44px; }
+  .focus-toggle,
+  .focus-chip,
+  .viz-filter-chip,
+  .stepper .btn { min-width: 44px; justify-content: center; }
+  .grade-btn { height: auto; min-height: 52px; }
+  .hist-session summary { min-height: 44px; }
+  select,
+  input[type="text"], input[type="search"], input[type="number"],
+  input[type="date"], input[type="password"], input[type="url"],
+  .sbs-field { min-height: 44px; }
+  .sbs-field .sbs-input { min-height: 0; }
+  a.focus-mode-page { display: inline-block; padding: 12px 0; margin-top: 0; }
+  .pal-cell { min-width: 0; }
+  .exam-room .pal-cell,
+  .picker-check { min-height: 44px; }
+  .picker-check { min-width: 44px; padding-top: 2px; margin-right: -24px; }
+  .exam-room .exam-palette-grid,
+  .drill-palette .exam-palette-grid { grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); }
+}
+
+/* ——— 4. Nothing wider than the screen ——— */
+@media screen and (pointer: coarse) {
+  /* A wide table scrolls inside its own card. */
+  .card:has(> .ls-tbl) { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+
+  /* The question map's hidden hover labels still took room past the screen
+     edge and made the whole page wider than the phone. */
+  .formula-palette .pal-cell[data-box-tip]:not(:focus)::after { content: none; }
+  .formula-palette .exam-palette-grid { overflow-x: clip; }
+
+  /* An iPhone has no way to reach a control that ran off the right edge. */
+  .viz-modal-header { flex-wrap: wrap; row-gap: 0.4rem; }
+  .viz-modal-header > * { min-width: 0; }
+  .viz-header-actions { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-start; }
+  .viz-modal-header { position: relative; padding-right: 3.4rem; }
+  .viz-header-actions .viz-close-btn { position: absolute; top: 4px; right: 4px; }
+
+  /* A select is as wide as its longest option, which can pass the edge. */
+  select { max-width: 100%; }
+
+  /* A formula wider than its box goes on in a second line after = or +, as a
+     sentence does; js/view-formulas.js (fitFormulas) shrinks what is still
+     too wide. Both work without the other. (html: KaTeX's own sheet comes
+     later and would win otherwise.) */
+  html .katex-display > .katex { white-space: normal; }
+  /* Air between those lines (labels hang above and below them), and a book
+     number on a line of its own takes one line, not the formula's height. */
+  html .katex-display > .katex > .katex-html > .base { margin-top: 3px; margin-bottom: 3px; }
+  html .katex-display > .katex > .katex-html > span.tag > .strut {
+    height: 1em !important;
+    vertical-align: baseline !important;
+  }
+  .formula-hint { font-size: 13px; text-align: center; }
+
+  /* iOS sends a tap on plain text only when it looks like a control. */
+  .term[data-term] { cursor: pointer; }
+}
+@media screen and (pointer: coarse) and (max-width: 480px) {
+  /* History: one letter of each question was left. The question takes two
+     lines of its own under the result, answer and time. */
+  .hist-row { flex-wrap: wrap; row-gap: 4px; }
+  .hist-row .hist-q {
+    order: 1;
+    flex: 1 1 100%;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+  }
+  .hist-row .hist-when { margin-left: auto; }
+
+  /* After an answer, the label "Correct" / "Your pick" took its room from the
+     formula beside it. It goes under the formula. */
+  .choice.is-answer,
+  .choice.is-wrong { flex-wrap: wrap; row-gap: 4px; }
+  .choice.is-answer .choice-body,
+  .choice.is-wrong .choice-body { flex-basis: 60%; }
+  .choice.is-answer::after,
+  .choice.is-wrong::after { flex: 1 0 100%; padding-left: 0; text-align: right; }
+
+  /* Recall: a narrow phone gives the card's width to the answer. */
+  .formula-study-live { padding-left: 10px; padding-right: 10px; }
+  .fcard { padding-left: 12px; padding-right: 12px; }
+  /* the reveal animation cuts the answer at the edge of its box, so the box
+     reaches as far as the formula in it */
+  .fcard .fcard-back { margin-left: -8px; margin-right: -8px; padding-left: 8px; padding-right: 8px; }
+  .fcard .katex-display { margin-left: -8px; margin-right: -8px; }
+}
+@media screen and (pointer: coarse) and (max-width: 860px) {
+  /* History: the Review button ran off the card; the row wraps instead. */
+  .hist-session summary { flex-wrap: wrap; row-gap: 6px; }
+  .hist-sess-name { flex: 1 1 9em; }
+  .hist-sess-meta { margin-left: 0; }
+  .hist-session summary .hist-drill-open,
+  .hist-session summary .hist-set-open { margin-left: auto; }
+
+  /* Mock exam: Pause and Submit ran off the right edge. Clock and progress
+     share one row, the three buttons the next. */
+  .exam-bar { gap: 8px 10px; padding: 8px 16px; }
+  .exam-bar-right { display: contents; }
+  .exam-timer { order: 0; margin: 0; }
+  .exam-progress-meter { flex: 1 1 40px; min-width: 0; }
+  .exam-bar .btn { flex: 0 1 auto; }
+
+  /* Today: subject names are cut to two words; let them wrap. */
+  .srow { grid-template-columns: 26px minmax(0, 2fr) minmax(0, 1fr) 60px; }
+  .srow .nm { white-space: normal; line-height: 1.3; }
+
+  /* Study time: twelve months fit the screen, so today is in view. */
+  .hm-cal { grid-auto-columns: minmax(0, 1fr); grid-template-rows: repeat(7, 7px); gap: 1px; }
+
+  /* Notes: the filter field was squeezed to two letters. */
+  .nb-topic, .nb-search { flex: 1 1 100%; max-width: 100%; }
+}
+
+/* ——— 5. Daily flows: the main buttons stay in reach ——— */
+@media screen and (pointer: coarse) and (max-width: 860px) {
+  /* Practice: the page scrolls as one, in place of a small scroll box that
+     hid choices C to E. */
+  .practice-card.practice-live { max-height: none; }
+  .practice-card.practice-live .practice-scroll { overflow: visible; }
+  .practice-card.practice-live .practice-actions {
+    margin: 12px -18px -18px;
+    padding: 12px 18px;
+  }
+}
+@media screen and (pointer: coarse) and (max-width: 480px) {
+  .exam-bar-left { flex: 1 1 100%; }
+  .exam-bar .btn { flex: 1 1 auto; }
+  .practice-card.practice-live .practice-actions { margin: 12px -16px -16px; padding: 12px 16px; }
+}
+/* Custom quiz on a sideways phone: the start card covered the choices. */
+@media screen and (pointer: coarse) and (max-height: 499px) {
+  .build-start-card { position: static; }
+}
+/* Upright phone only: sideways, a held bar would take a third of the screen. */
+@media screen and (pointer: coarse) and (max-width: 860px) and (min-height: 500px) {
+  /* Recall: after the answer is shown, the grade row stays at the bottom of
+     the screen instead of below a long answer. */
+  .formula-study-live #fcard-actions:has(.grade-btn) {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    padding: 8px 0 calc(8px + env(safe-area-inset-bottom));
+    margin-top: 6px;
+    background: var(--surface);
+    border-top: 1px solid var(--line);
+  }
+  /* Practice: Confirm / Next question stay in reach. */
+  .practice-card.practice-live .practice-actions {
+    position: sticky;
+    bottom: 0;
+    padding-bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+}
+
+/* ——— 6. Features that only work on the Mac ———
+   They read the status bridge, the disk backup helper or the Obsidian vault
+   on the Mac. A phone can never reach those, so their cards and links are
+   not shown there. */
+@media screen and (pointer: coarse) {
+  .session-links,
+  #today-other-apps,
+  #set-other-apps,
+  .focus-chip[data-setgoto="set-other-apps"],
+  #disk-backup-card { display: none; }
+}

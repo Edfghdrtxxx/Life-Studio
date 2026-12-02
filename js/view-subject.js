@@ -248,11 +248,18 @@ PGRE.views = PGRE.views || {};
     var userMine = (PGRE.userCardDeck ? PGRE.userCardDeck() : []).filter(function (c) {
       return PGRE.cardSubject(c) === subject.id;
     });
-    var deckPartial = PGRE.formulaDeckStatus && PGRE.formulaDeckStatus.partial;
+    // 'contentFile' (js/store.js) says only that the question file may be old: nothing failed.
+    var missing = ((PGRE.formulaDeckStatus && PGRE.formulaDeckStatus.missing) || [])
+      .filter(function (k) { return k !== 'contentFile'; });
+    // A phone gets the book sources with the question file. Saving is not touched by that.
+    var noFile = !!(PGRE.pwa && PGRE.pwa.enabled) && PGRE.store.canWrite() &&
+      missing.every(function (k) { return k === 'bookFormulas' || k === 'bookLists'; });
 
     var html = '<div id="subj-root">';
 
-    if (deckPartial) {
+    if (missing.length && noFile) {
+      html += '<div class="ls-notice">This device does not have the question file yet. Import it in Library.</div>';
+    } else if (missing.length) {
       html += '<div class="ls-notice warn"><b>Progress cannot be saved right now — nothing was written.</b> ' +
         'Part of the card deck failed to load, so this subject may be missing cards.</div>';
     }
