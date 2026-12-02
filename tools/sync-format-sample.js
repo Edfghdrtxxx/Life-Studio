@@ -1,4 +1,7 @@
-{
+/* A made-up study state (no real data) for node tools/test-sync-format.js:
+   validate runs on changed copies of it. Keep it as it is: a change here
+   changes the recorded fingerprint. */
+module.exports = {
  "created": "2026-07-14T08:00:00.000Z",
  "xp": 4321,
  "questions": {
@@ -1625,4 +1628,4 @@
  },
  "lastAgentReceipt": null,
  "packReceipts": {}
-}
+};

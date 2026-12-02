@@ -14,7 +14,7 @@
      Comments and white space do not count. Run with --show to list them.
    - the type of each part of PGRE.store.defaults() and of each setting there,
      which problems() compares a state with;
-   - the behaviour: validate on tools/sync-format-sample.json (made-up data)
+   - the behaviour: validate on tools/sync-format-sample.js (made-up data)
      and on variants of it: each value of another type, each field taken out,
      a field added to each record. Whether each passes is recorded.
 
@@ -172,7 +172,7 @@ function structure(mergeText, syncText, PGRE) {
 
 /* ——— The behaviour ——— */
 
-var SAMPLE = JSON.parse(read('tools/sync-format-sample.json'));
+var SAMPLE = JSON.parse(JSON.stringify(require('./sync-format-sample.js')));
 /* The sample and its variants, always in the same order: each value of
    another type, each field taken out, a field added to each record. */
 function variants(sample) {
