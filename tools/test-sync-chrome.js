@@ -1551,6 +1551,41 @@ test('safety copies: the copy with unsent work of this device outlives newer cop
   await P.close();
 });
 
+/* Anyone who holds the pairing code can mark a new start as made by the way
+   out (rescue), again and again, with more study data than the real one. The
+   copy taken before such a start is kept as own work only when this device
+   pushed since it last took the synced data: else the run of starts would
+   push out the copy of the real data. */
+test('safety copies: four rescue starts in a row, with no push of this device between them, keep the copy of the real data', async function () {
+  var P = await pair();
+  await P.b.ev(ACT.answer('q0', true));
+  await ok(P.b);   // device 2 pushed since it joined
+  var real = synced(await P.b.live()), top = P.hub.versions().slice(-1)[0];
+  var good = await openVersion(P.hub, P.code, top);
+  for (var k = 1; k <= 4; k++) {
+    // More answers than the real data: the copy of the real data is not the one with the most data.
+    var st = JSON.parse(JSON.stringify(good.state)), rows = st.attempts.slice(0, 40);
+    for (var i = 0; i < 20 + k; i++) {
+      var row = JSON.parse(JSON.stringify(rows[i % rows.length]));
+      row.ts = iso(2, k * 1000 + i);
+      row.qid = 'forged-' + k + '-' + i;
+      st.attempts.push(row);
+    }
+    var n = ++top, gen = 10 + k;
+    P.hub.putVersion(n, await forge(P.code, n, JSON.stringify({ v: 1, gen: gen, n: n, lastOps: {}, state: st, rescue: true })));
+    await P.b.go('#/');
+    eq('start ' + k + ': device 2 syncs', await P.b.sync(), 'ok');
+    await P.b.until('PGRE.store.state._sync && PGRE.store.state._sync.gen === ' + gen, 'device 2 to take start ' + k);
+    eq('start ' + k + ': device 2 sends nothing', P.hub.versions().slice(-1)[0], n);
+  }
+  var copies = await storedCopies(P.b), made = copies.filter(function (c) { return /could not be opened/.test(c.why); });
+  check('at most five safety copies', copies.length <= 5, copies);
+  check('the copy of the real data is kept', copies.some(function (c) { return c.answers === real.attempts.length; }), copies);
+  eq('the copies before the four starts: only the first, of the real data, is kept as own work; the others hold nothing unsent',
+    made.map(function (c) { return [c.answers === real.attempts.length, c.own]; }), [[true, true], [false, false], [false, false], [false, false]]);
+  await P.close();
+});
+
 test('tampered, replayed and foreign files are refused and change nothing', async function () {
   var P = await pair();
   await P.b.ev(ACT.answer('q0', true));

@@ -11,6 +11,8 @@
    the agreement reach the disk in one write:
      { v, dev, n, seen, gen, ops, base }   agreed on version n
      + pending { op, n, gen, sha, base, ops }   a push whose answer is not in yet
+     + taken: true                         took the synced data whole (join, new
+                                           start) and has not pushed since
      { v, dev, n, seen, gen, paused: 'wipe' }   wiped or restored here: the user decides
      { ..., seed: true }                   starts the hub with this device's data
    No _sync: this device has not joined yet. It never pushes before it has.
@@ -584,8 +586,10 @@ PGRE.sync = (function () {
 
   function agreed(n, gen, ops, b) {
     var had = PGRE.store.state._sync;
-    return { v: 1, dev: cfg.id, n: n, seen: Math.max(n, last().seen), gen: gen, ops: ops, base: b,
+    var out = { v: 1, dev: cfg.id, n: n, seen: Math.max(n, last().seen), gen: gen, ops: ops, base: b,
       w: (had && had.w) || [] };   // the writes this state was made from (js/store.js)
+    if (had && had.taken === true) out.taken = true;   // see takeOver
+    return out;
   }
 
   function dirty() {
@@ -715,12 +719,16 @@ PGRE.sync = (function () {
      A start made in place of a version that did not open there (rescue) may
      lack work this device sent before: its copy is kept as own work, even
      with nothing unsent. Not every start: after a run of them, the copy with
-     the unsent work of this device would give way to copies of synced data. */
+     the unsent work of this device would give way to copies of synced data.
+     And only when this device pushed since it last took the synced data
+     (`taken`, set by replaceWith, cleared by accepted): before that, what it
+     has of its own is what ownWork finds. The writer of a version marks it
+     `rescue`, and anyone who holds the pairing code can write one. */
   function takeOver(got, s) {
     if (busyScreen()) { deferred = true; return Promise.resolve(false); }
     var rescued = got.env.rescue === true;
     return replaceWith(got, s, rescued ? 'before another device replaced the data that could not be opened'
-      : 'before another device replaced the data', null, rescued).then(function () { return true; });
+      : 'before another device replaced the data', null, rescued && s.taken !== true).then(function () { return true; });
   }
 
   function replaceWith(got, s, why, build, mine) {
@@ -733,6 +741,7 @@ PGRE.sync = (function () {
         var theme = st.settings.theme, env = got.env;
         var next = build ? build(st, env.state) : M.replace(st, env.state);
         next._sync = agreed(got.n, env.gen, env.lastOps, M.extractBase(env.state));
+        next._sync.taken = true;
         commit(next, !build);
         deferred = adrift = false;
         offer = null;
@@ -824,9 +833,10 @@ PGRE.sync = (function () {
     });
   }
   function accepted(s) {
-    var p = s.pending;
+    var p = s.pending, a = agreed(p.n, p.gen, p.ops, p.base);
     lostUploads = 0;
-    setMeta(agreed(p.n, p.gen, p.ops, p.base));
+    delete a.taken;   // this device's push got in
+    setMeta(a);
     setLast({ at: now(), seen: Math.max(p.n, last().seen) });
     cleanRev = -1;
     if (!dirty()) dirtySince = 0;
