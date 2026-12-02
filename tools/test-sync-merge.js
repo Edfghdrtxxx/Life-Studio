@@ -768,6 +768,96 @@ function cases() {
   check('check() lists every problem of a state', Array.isArray(found) && found.length === 2 &&
     found[0] === 'attempts, row 0, field correct' && found[1] === 'exams, row 0, field order', found);
   check('check() of a good state is an empty list', typeof M.check === 'function' && M.check(st).length === 0);
+
+  // 7. Card records (state.cards, and the copy of a card before a grade in
+  // cardReviews[].prev and reviewUndos[].prev). Every shape the app has
+  // written stays accepted, or the student's own sync would stop; a field of
+  // another type is refused, and the reason names the card and the field.
+  currentMode = 'validate cards';
+  var CUR = { reps: 2, lapses: 1, interval: 5, ease: 2.35, due: '2026-11-20', reviews: 4, lastGrade: 'good',
+    lastReviewedAt: '2026-11-15T09:00:00.000Z', lastReviewedDay: '2026-11-15', scheme: 'current',
+    lastReviewOpId: 'mi0abc12-x7k2p9q' };
+  var HIST = {
+    'a card as srs.gradeCard writes it now': CUR,
+    'a card graded once (the defaults of a first grade)': { reps: 0, lapses: 0, interval: 0, ease: 2.5, due: '2026-11-15', reviews: 0 },
+    'a card from before lastReviewedDay, scheme and lastReviewOpId (js/store.js defaults comment)': {
+      reps: 3, lapses: 0, interval: 25, ease: 2.5, due: '2026-09-26', reviews: 3, lastGrade: 'good', lastReviewedAt: '2026-09-01T14:30:00.000Z' },
+    'a card stretched by migrateEasy10 (no scheme)': { reps: 1, lapses: 0, interval: 10, ease: 2.65, due: '2026-09-20', reviews: 1,
+      lastGrade: 'easy', lastReviewedDay: '2026-09-10' },
+    'a legacy Mastered grade': Object.assign({}, CUR, { lastGrade: 'mastered', interval: 20 }),
+    'ease at its floor and ceiling, interval 0': Object.assign({}, CUR, { ease: 1.3, interval: 0, lastGrade: 'again', reps: 0 }),
+    'ease at its ceiling': Object.assign({}, CUR, { ease: 3 }),
+    'a soft-pinned card (softHold)': Object.assign({}, CUR, { softHold: true }),
+    'a record normalizeRecallState put in place of an unusable one': { reps: 0, lapses: 0, interval: 0, ease: 2.5,
+      due: '2026-11-15', reviews: 0, _quarantined: 'unusable-record' },
+    'a due date repaired from the review day': Object.assign({}, CUR, { _dueRepaired: 'from-review' }),
+    'a due date repaired to today': Object.assign({}, CUR, { _dueRepaired: 'due-today' }),
+    // NaN and Infinity reach the stored text as null.
+    'numbers that were NaN when saved (null)': Object.assign({}, CUR, { ease: null, interval: null, reps: null, lapses: null, reviews: null }),
+    'every known field null': { reps: null, lapses: null, interval: null, ease: null, due: null, reviews: null, lastGrade: null,
+      lastReviewedAt: null, lastReviewedDay: null, scheme: null, lastReviewOpId: null, softHold: null, _quarantined: null, _dueRepaired: null },
+    'an empty record': {},
+    'fields of no known name, of any type': Object.assign({}, CUR, { step: 2, history: [1, 'x', { a: null }], last: { g: 3 }, note: 5 })
+  };
+  var cardState = function (rec) {
+    var x = clone(st);
+    x.cards = { c1: clone(CUR), 'cpgf-2.4': clone(rec) };
+    x.cardReviews = [{ d: '2026-11-15', id: 'cpgf-2.4', g: 'good', ivl: 3, m: 0, n: 1, op: 'op-1', prev: clone(rec) },
+      { d: '2026-11-14', id: 'c1', g: 'good', ivl: 0, m: 0, n: 0, op: 'op-0', prev: null }, { d: '2026-11-13', id: 'c1', g: 'hard', op: 'op-x' }];
+    x.reviewUndos = { 'op-2': { at: '2026-11-15T10:00:00.000Z', cardId: 'cpgf-2.4', prev: clone(rec) },
+      'op-3': { at: '2026-11-15T10:00:00.000Z', cardId: 'c1', prev: null } };
+    return x;
+  };
+  Object.keys(HIST).forEach(function (name) {
+    var got = M.validate(cardState(HIST[name]));
+    check('accepted: ' + name, got === null, got);
+    check('check() finds nothing: ' + name, M.check(cardState(HIST[name])).length === 0, M.check(cardState(HIST[name])));
+  });
+  var WRONG = [
+    ['ease', 'x'], ['ease', '2.5'], ['ease', -0.5], ['ease', 1e10], ['ease', Infinity], ['ease', NaN], ['ease', { v: 2.5 }],
+    ['reps', '3'], ['reps', -1], ['reps', 2e9], ['reps', [1]],
+    ['lapses', '<img src=x>'], ['lapses', true],
+    ['interval', 'x'], ['interval', -3], ['interval', {}],
+    ['reviews', '4'], ['reviews', false],
+    ['due', 20261120], ['due', ['2026-11-20']],
+    ['lastGrade', 5], ['lastGrade', { g: 'good' }], ['lastGrade', true],
+    ['lastReviewedAt', 1731661200000], ['lastReviewedDay', ['2026-11-15']],
+    ['scheme', 1], ['lastReviewOpId', 5], ['lastReviewOpId', {}],
+    ['softHold', 'yes'], ['softHold', 1],
+    ['_quarantined', true], ['_dueRepaired', 0]
+  ];
+  WRONG.forEach(function (w) {
+    var rec = clone(CUR), label = w[0] + ' = ' + (typeof w[1] === 'number' && !isFinite(w[1]) ? String(w[1]) : JSON.stringify(w[1]));
+    rec[w[0]] = w[1];
+    var x = clone(st);
+    x.cards = { c1: clone(CUR), 'cpgf-2.4': rec };
+    check('refused, card and field named: ' + label, M.validate(x) === 'cards, entry "cpgf-2.4", field ' + w[0], M.validate(x));
+    var y = clone(st);
+    y.cards = { c1: clone(CUR) };
+    y.cardReviews = [{ d: '2026-11-15', id: 'cpgf-2.4', g: 'good', op: 'op-1', prev: rec }];
+    check('refused in a review row\'s copy of the card: ' + label, M.validate(y) === 'cardReviews, row 0, field prev.' + w[0], M.validate(y));
+    var z = clone(st);
+    z.cards = { c1: clone(CUR) };
+    z.reviewUndos = { 'op-9': { at: '2026-11-15T10:00:00.000Z', cardId: 'cpgf-2.4', prev: rec } };
+    check('refused in an undone review\'s copy of the card: ' + label, M.validate(z) === 'reviewUndos, entry "op-9", field prev.' + w[0], M.validate(z));
+  });
+  ['x', 5, [], null, true].forEach(function (v) {
+    var x = clone(st);
+    x.cards = { c1: clone(CUR), c2: v };
+    check('a card record that is not a record (' + JSON.stringify(v) + ') is refused by its id', M.validate(x) === 'cards, entry "c2"', M.validate(x));
+  });
+  ['x', 5, []].forEach(function (v) {
+    var x = clone(st);
+    x.cardReviews = [{ d: '2026-11-15', id: 'c1', g: 'good', op: 'op-1', prev: v }];
+    check('a review row\'s copy of the card that is not a record (' + JSON.stringify(v) + ')', M.validate(x) === 'cardReviews, row 0, field prev', M.validate(x));
+    var z = clone(st);
+    z.reviewUndos = { 'op-9': { at: '2026-11-15T10:00:00.000Z', cardId: 'c1', prev: v } };
+    check('an undone review\'s copy of the card that is not a record (' + JSON.stringify(v) + ')', M.validate(z) === 'reviewUndos, entry "op-9", field prev', M.validate(z));
+  });
+  var bad = clone(st);
+  bad.cards = { c1: Object.assign(clone(CUR), { ease: 'x' }), c2: clone(CUR), c3: Object.assign(clone(CUR), { lastGrade: 7, reps: '1' }) };
+  var listed = M.check(bad);
+  check('check() names every card with a wrong field', canon(listed) === canon(['cards, entry "c1", field ease', 'cards, entry "c3", field reps']), listed);
 }
 
 /* ——— Run ——— */

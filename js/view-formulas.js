@@ -44,6 +44,11 @@ PGRE.views.formulas = (function () {
     { key: 'easy',  label: 'Easy',  hint: '4' }
   ];
   var GRADE_LABEL = { again: 'Again', hard: 'Hard', good: 'Good', easy: 'Easy', mastered: 'Mastered' };
+  /* A session's history syncs from other devices: a grade that is not one of
+     these keys goes into the page as escaped text only. */
+  function isGrade(g) { return typeof g === 'string' && Object.prototype.hasOwnProperty.call(GRADE_LABEL, g); }
+  function gradeKey(g) { return isGrade(g) ? g : PGRE.ui.esc(g); }
+  function gradeName(g) { return isGrade(g) ? GRADE_LABEL[g] : PGRE.ui.esc(g); }
   // F8: generic reconstruction prompts — used by "Rebuild hints" (pre-flip) and
   // the post-Again interstitial. Deriving beats re-reading.
   var SCAFFOLD_PROMPTS = [
@@ -635,7 +640,7 @@ PGRE.views.formulas = (function () {
     if (!st || !st.reviews) return '<span class="duechip">new</span>';
     var du = PGRE.srs.daysUntil(st.due);
     var label = du <= 0 ? 'due now' : 'due in ' + PGRE.srs.ivlLabel(du);
-    return '<span class="duechip' + (du <= 0 ? ' now' : '') + '">' + label + '</span>';
+    return '<span class="duechip' + (du <= 0 ? ' now' : '') + '">' + PGRE.ui.esc(label) + '</span>';
   }
 
   function editorListHTML(sel) {
@@ -1603,7 +1608,7 @@ PGRE.views.formulas = (function () {
     html += '<div class="ls-grid4">' +
       stat(ui.fmt(t.held), 'Held 3 weeks or more', 'of ' + ui.fmt(t.studied) + ' cards studied') +
       stat(acc30, '30-day retention', acc30sub) +
-      stat(t.medianIvl + ' d', 'Median interval', 'all subjects') +
+      stat(ui.esc(t.medianIvl) + ' d', 'Median interval', 'all subjects') +
       stat(ui.fmt(t.lifeDen), 'Lifetime reviews', 'real reviews only, every subject') +
     '</div>';
 
@@ -1622,7 +1627,7 @@ PGRE.views.formulas = (function () {
         '<td><a class="ls-link" href="#/subject/' + ui.esc(s.id) + '">' + ui.esc(s.name) + '</a></td>' +
         '<td class="bar-col" style="min-width:200px">' +
           (PGRE.subjectHzHTML ? PGRE.subjectHzHTML(e, s.id) : '') + '</td>' +
-        '<td class="n">' + e.medianIvl + ' d</td>' +
+        '<td class="n">' + ui.esc(e.medianIvl) + ' d</td>' +
         '<td class="n">' + (e.acc30 == null ? 'collecting' : e.acc30 + '%') + '</td>' +
         '<td class="n">' + ui.fmt(e.lifeDen) + '</td></tr>';
     });
@@ -1766,6 +1771,12 @@ PGRE.views.formulas = (function () {
      can never steal hover or clicks from the row. */
   var pickTipEl = null, pickTipRow = null, pickTipTimer = 0, pickTipFor = null;
   var PICK_TIP_MS = 220;
+
+  /* A card's ease for the schedule tooltip: two decimals of a number, or
+     "unknown" for anything else a damaged record may hold. */
+  function easeText(v) {
+    return typeof v === 'number' && isFinite(v) ? v.toFixed(2) : 'unknown';
+  }
 
   function pickTipHost() {
     if (pickTipEl && pickTipEl.isConnected) return pickTipEl;
@@ -1994,7 +2005,7 @@ PGRE.views.formulas = (function () {
       return '<div class="picker-meta">' + ui.esc(cardLabel(c)) + ' · ' +
         '<span class="picker-status' + (status === 'due now' ? ' is-due' : '') +
           (sched ? ' is-scheduled' : '') + '">' +
-        status + '</span></div>';
+        ui.esc(status) + '</span></div>';
     }
     /* Styled popover content (pickTip component above): the same
        srs.cardState fields the title= tooltip carried, laid out as the
@@ -2018,15 +2029,17 @@ PGRE.views.formulas = (function () {
           chips = '<span class="due-chip">new</span>';
           note = 'No grades yet';
         } else {
+          // A record of this browser never passed validate (js/sync-merge.js):
+          // every field is escaped, and ease is shown only when it is a number.
           var du = srs.daysUntil(st.due);
           chips = '<span class="due-chip' + (du <= 0 ? ' due-now' : '') + '">' +
-            (du < 0 ? 'overdue ' + (-du) + 'd' : du === 0 ? 'due today' : 'due ' + ui.esc(st.due)) +
+            (du < 0 ? 'overdue ' + ui.esc(-du) + 'd' : du === 0 ? 'due today' : 'due ' + ui.esc(st.due)) +
             '</span>' +
-            '<span class="srs-tip-pill">ease ' + (st.ease || 0).toFixed(2) + '</span>' +
+            '<span class="srs-tip-pill">ease ' + ui.esc(easeText(st.ease)) + '</span>' +
             '<span class="srs-tip-pill">interval ' + ui.esc(srs.ivlLabel(st.interval)) + '</span>' +
-            '<span class="srs-tip-pill">lapses ' + (st.lapses || 0) + '</span>' +
-            '<span class="srs-tip-pill">reps ' + (st.reps || 0) + '</span>';
-          if (st.reviews) chips += '<span class="srs-tip-pill">reviews ' + st.reviews + '</span>';
+            '<span class="srs-tip-pill">lapses ' + ui.esc(st.lapses || 0) + '</span>' +
+            '<span class="srs-tip-pill">reps ' + ui.esc(st.reps || 0) + '</span>';
+          if (st.reviews) chips += '<span class="srs-tip-pill">reviews ' + ui.esc(st.reviews) + '</span>';
           if (st.lastGrade) chips += '<span class="grade-chip grade-' + ui.esc(st.lastGrade) +
             '">last ' + ui.esc(st.lastGrade) + '</span>';
         }
@@ -3028,8 +3041,8 @@ PGRE.views.formulas = (function () {
           'Back <span class="key-hint">←</span></button>' : '') +
         undoBtn +
         (t ? '<span class="chip">' + t.name + '</span>' : '') +
-        (chosen ? '<span class="grade-chip grade-' + chosen + ' peek-grade">Graded ' +
-          (GRADE_LABEL[chosen] || chosen) + '</span>' : '') +
+        (chosen ? '<span class="grade-chip grade-' + gradeKey(chosen) + ' peek-grade">Graded ' +
+          gradeName(chosen) + '</span>' : '') +
         '<button class="btn btn-ghost btn-sm session-export-btn" id="session-export-btn" title="Export learning status for agent">Export status</button>' +
       '</div>' +
       PGRE.ui.meter(100 * study.done / Math.max(1, study.done + study.queue.length), 'meter-thin') +
@@ -3094,7 +3107,7 @@ PGRE.views.formulas = (function () {
       '<div class="practice-meta">' +
         '<span>Reviewed ' + (idx + 1) + ' of ' + n + '</span>' +
         (t ? '<span class="chip">' + t.name + '</span>' : '') +
-        '<span class="grade-chip grade-' + entry.grade + ' peek-grade">Graded ' + entry.grade + '</span>' +
+        '<span class="grade-chip grade-' + gradeKey(entry.grade) + ' peek-grade">Graded ' + gradeKey(entry.grade) + '</span>' +
       '</div>' +
       '<div class="fcard" data-card-id="' + PGRE.ui.esc(c.id) + '">' +
         (nm ? '<div class="fcard-name">' + PGRE.ui.esc(nm) + '</div>' : '') +
@@ -4013,7 +4026,10 @@ PGRE.views.formulas = (function () {
       checkIn = {
         currentStreak: s.formulaCheckIn.current || 0,
         bestStreak: s.formulaCheckIn.best || 0,
-        checkedToday: s.formulaCheckIn.lastDay === today
+        // A check-in a day or two ahead (another device in a later time
+        // zone) is today's, as js/formula-checkin.js counts it.
+        checkedToday: s.formulaCheckIn.lastDay === today ||
+          !!(PGRE.store && typeof PGRE.store.dayAhead === 'function' && PGRE.store.dayAhead(s.formulaCheckIn.lastDay, today))
       };
     }
 
@@ -4054,7 +4070,7 @@ PGRE.views.formulas = (function () {
     if (recalledList.length) {
       summaryLines.push('\n' + labels.subhead);
       recalledList.forEach(function (r, idx) {
-        var gradeTag = r.lastGrade ? ' [' + r.lastGrade.toUpperCase() + ']' : '';
+        var gradeTag = r.lastGrade ? ' [' + String(r.lastGrade).toUpperCase() + ']' : '';
         var ivlTag = r.interval != null ? ' (ivl: ' + r.interval + 'd)' : '';
         summaryLines.push((idx + 1) + '. ' + r.id + ': ' + (r.name || r.id) + ' — ' + (r.topicName || r.topic) + gradeTag + ivlTag);
       });
@@ -4227,9 +4243,9 @@ PGRE.views.formulas = (function () {
           '<div class="export-recalled-list">';
         recalled.forEach(function (item) {
           var topChip = item.topic ? '<span class="chip" style="font-size: 11px; padding: 1px 6px;">' + PGRE.ui.esc(item.topic) + '</span>' : '';
-          var gradeClass = item.lastGrade ? 'grade-' + item.lastGrade : '';
+          var gradeClass = item.lastGrade ? 'grade-' + PGRE.ui.esc(item.lastGrade) : '';
           var gradeBadge = item.lastGrade ? '<span class="grade-chip ' + gradeClass + '" style="font-size: 10px; padding: 1px 6px;">' + PGRE.ui.esc(item.lastGrade) + '</span>' : '';
-          var ivlStr = item.interval != null ? '<span style="font-size: 11px; font-family: var(--mono); color: var(--muted);">' + item.interval + 'd</span>' : '';
+          var ivlStr = item.interval != null ? '<span style="font-size: 11px; font-family: var(--mono); color: var(--muted);">' + PGRE.ui.esc(item.interval) + 'd</span>' : '';
           listHtml += '<div class="export-recalled-item">' +
             '<div class="export-recalled-item-left">' +
               '<span class="export-item-id">' + PGRE.ui.esc(item.id) + '</span>' +
@@ -4854,12 +4870,12 @@ PGRE.views.formulas = (function () {
     var srs = PGRE.srs, ui = PGRE.ui, st = srs.cardState(c.id), chips = '';
     if (st) {
       if (st.lastGrade) {
-        chips += '<span class="grade-chip grade-' + st.lastGrade + '">' +
+        chips += '<span class="grade-chip grade-' + ui.esc(st.lastGrade) + '">' +
           ui.esc(st.lastGrade) + '</span>';
       }
       var du = srs.daysUntil(st.due);
       chips += '<span class="due-chip' + (du <= 0 ? ' due-now' : '') + '">' +
-        (du <= 0 ? 'due now' : 'due in ' + srs.ivlLabel(du)) + '</span>';
+        (du <= 0 ? 'due now' : 'due in ' + ui.esc(srs.ivlLabel(du))) + '</span>';
       if (srs.isLeech(st)) chips += '<span class="grade-chip leech-chip">leech</span>';
     } else {
       chips += '<span class="due-chip">new</span>';

@@ -435,6 +435,181 @@ test('card markup: book-style markup stays exactly as it was, what can run a scr
   await hub.close();
 });
 
+/* ——— Card records that never passed validate ——— */
+
+/* The scheduling day of Recall (js/srs.js dayOf: it starts at 03:00 local). */
+function srsDay() {
+  var now = new Date(), d = new Date(now.getTime());
+  d.setHours(3, 0, 0, 0);
+  if (now.getTime() < d.getTime()) d.setDate(d.getDate() - 1);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+/* Schedules of real deck cards (js/data-formulas.js, and the student's own
+   card) as a damaged store, or one an old version wrote, could hold them:
+   markup in every field a screen shows, text that ends an attribute (a grade
+   goes into a class name), and values of no type the app writes. validate
+   refuses such records from another device; these are written straight into
+   this browser's storage, so it never sees them. */
+function hostileCards() {
+  var st = H.richState(), day = srsDay(), old = '2026-10-01';
+  function attr(tag) { return 'good" data-owned="' + tag + '" x="'; }
+  // Graded today: the export lists it.
+  st.cards['supp-coaxial'] = { reps: bad('cards.reps'), lapses: bad('cards.lapses'), interval: bad('cards.interval'),
+    ease: 'x' + bad('cards.ease'), due: day, reviews: bad('cards.reviews'), lastGrade: 'good' + bad('cards.lastGrade'),
+    lastReviewedAt: new Date().toISOString(), lastReviewedDay: day, scheme: 'current', lastReviewOpId: 'op-h1' };
+  // Due today and not graded: in today's list, where the picker shows its schedule.
+  st.cards['supp-pec-reflect'] = { reps: '2' + bad('cards.reps.tip'), lapses: bad('cards.lapses.tip'),
+    interval: '5' + attr('cards.interval.attr'), ease: '2.5', due: day, reviews: bad('cards.reviews.tip'),
+    lastGrade: attr('cards.lastGrade.attr'), lastReviewedAt: old + 'T09:00:00.000Z', lastReviewedDay: old, scheme: 'current',
+    lastReviewOpId: 'op-h2' };
+  // Graded today, every field of a type the app never writes.
+  st.cards['supp-em-triad'] = { reps: {}, lapses: [], interval: true, ease: null, due: day, reviews: 0, lastGrade: 5,
+    lastReviewedAt: 12345, lastReviewedDay: day, scheme: {}, lastReviewOpId: {}, softHold: 'yes', _quarantined: 5 };
+  // Studied, not due: the one interval the median of Physics is taken from.
+  st.cards['supp-moment-of-inertia'] = { reps: 1, lapses: 0, interval: bad('cards.interval.median'), ease: 2.5, due: '2099-01-01',
+    reviews: 2, lastGrade: 'good', lastReviewedAt: old + 'T09:00:00.000Z', lastReviewedDay: old, scheme: 'current', lastReviewOpId: 'op-h4' };
+  st.cards['user-phys-1'] = Object.assign({}, st.cards['supp-pec-reflect'], { lastGrade: attr('cards.user.lastGrade'), lastReviewOpId: 'op-h3' });
+  st.formulaDay = { date: day, reviewIds: ['supp-pec-reflect', 'supp-coaxial', 'user-phys-1'], newIds: [] };
+  return st;
+}
+
+var CARD_ROUTES = ['#/', '#/formulas', '#/formulas/study', '#/formulas/browse', '#/formulas/cards', '#/formulas/progress',
+  '#/formulas/practice', '#/formulas/search', '#/formulas/match', '#/formulas/type', '#/formulas/quiz', '#/formulas/cloze',
+  '#/subject/physics', '#/subject/physics/cards', '#/subject/physics/lab', '#/subject/english/cards', '#/analytics',
+  '#/history', '#/achievements', '#/study-time', '#/settings'];
+
+test('card records of the wrong type in this browser: every screen that shows them draws, none turns into markup', async function () {
+  var hub = H.createMockHub();
+  await hub.listen();
+  var D = await H.device(2, hub, { seed: hostileCards(), init: WATCH });
+  var leaks = {};
+  for (var mode of ['policy', 'none']) {
+    var tab = await D.open({ bypassCSP: mode === 'none' });
+    check(mode + ': the store holds the records as they were written',
+      await tab.ev('typeof PGRE.store.state.cards["supp-coaxial"].ease === "string" && PGRE.store.state.cards["supp-em-triad"].lastGrade === 5'));
+    var seen = function (where, got) {
+      check(mode + ' ' + where + ': no page error', got.problems.length === 0, got.problems);
+      check(mode + ' ' + where + ': no script of the records ran', got.owned === null, got.owned);
+      stray(got.markup).forEach(function (m) { (leaks[m] = leaks[m] || []).push(mode + ' ' + where); });
+    };
+    var at = async function (where, n) {
+      if (n === undefined) n = D.problems.length;
+      await sleep(250);
+      var got = JSON.parse(await tab.ev(LOOK));
+      got.problems = D.problems.slice(n);
+      seen(where, got);
+    };
+    for (var r of CARD_ROUTES) {
+      var got = await visit(D, tab, r);
+      check(mode + ' ' + r + ': the screen has content', got.text > 0, got);
+      seen(r, got);
+      if (got.problems.length) await tab.load('#/');
+    }
+    // Today's list in the picker, and the schedule tooltip of each card in it.
+    await tab.go('#/formulas');
+    await tab.click('#pick-btn');
+    await tab.until('!!document.querySelector(\'.pick-cart-row[data-cardid="supp-pec-reflect"]\')', 'the picker with today\'s list');
+    await tab.ev('(function () { var t = document.querySelector(\'.picker-topic[data-group="due"] .picker-ch-toggle\'); if (t) t.click(); return 1; })()');
+    for (var id of ['supp-pec-reflect', 'user-phys-1', 'supp-coaxial', 'supp-em-triad']) {
+      var n0 = D.problems.length;
+      var shown = await tab.ev('(function () { var row = document.querySelector(\'.pick-cart-row[data-cardid="' + id + '"]\') || ' +
+        'document.querySelector(\'.picker-row[data-cardid="' + id + '"]\'); if (!row) return false;' +
+        'row.dispatchEvent(new FocusEvent("focusin", { bubbles: true })); return true; })()');
+      check(mode + ' picker: a row for ' + id, shown === true);
+      await at('picker tooltip of ' + id, n0);
+    }
+    // The export of today's learning status, today and all time.
+    await tab.go('#/formulas');
+    await sleep(300);
+    var n1 = D.problems.length;
+    await tab.ev('try { PGRE.exportFormulaStatus(); } catch (e) { setTimeout(function () { throw e; }); } 1');
+    await at('export', n1);
+    n1 = D.problems.length;
+    await tab.ev('(function () { var s = document.getElementById("export-scope-sel"); if (s) { s.value = "all"; s.dispatchEvent(new Event("change", { bubbles: true })); } return 1; })()');
+    await at('export, all time', n1);
+    check(mode + ' export: the receipt names the records', /supp-coaxial/.test(await tab.ev('(function () { var p = document.getElementById("export-json-preview"); return p ? p.textContent : ""; })()')));
+    await tab.ev('(function () { var b = document.getElementById("export-done-btn"); if (b) b.click(); return 1; })()');
+    // Formula search, the cards due now.
+    await tab.go('#/formulas/search');
+    await tab.until('!!document.getElementById("fs-status-sel")', 'the search');
+    var n2 = D.problems.length;
+    await tab.ev('(function () { var s = document.getElementById("fs-status-sel"); s.value = "due"; s.dispatchEvent(new Event("change", { bubbles: true })); return 1; })()');
+    await at('search, due now', n2);
+    check(mode + ' search: the cards due now are listed', await tab.ev('!!document.querySelector(\'[data-fs-modal="supp-pec-reflect"]\') && !!document.querySelector(\'[data-fs-modal="supp-coaxial"]\')'));
+    await tab.close();
+  }
+  Object.keys(leaks).sort().forEach(function (m) {
+    check('the field ' + m + ' stays text', false, leaks[m].join(' '));
+  });
+  D.problems.length = 0;   // counted where they happened
+  await D.close();
+  await hub.close();
+});
+
+/* A study session saved in the middle, whose history holds a grade the app
+   never writes. formulaStudy syncs as an object, so another device can write
+   one. The grade goes into a class name and into the text of two screens: the
+   look back at the cards already graded, and a graded card opened from the
+   palette. */
+function hostileStudy() {
+  var st = H.richState(), day = srsDay(), old = '2026-10-01';
+  var grade = 'x" data-owned="formulaStudy.grade.attr" y="' + bad('formulaStudy.grade.tag');
+  st.cards['supp-coaxial'] = { reps: 1, lapses: 0, interval: 1, ease: 2.5, due: '2099-01-01', reviews: 1, lastGrade: 'good',
+    lastReviewedAt: new Date().toISOString(), lastReviewedDay: day, scheme: 'current', lastReviewOpId: 'op-s1' };
+  st.cards['supp-pec-reflect'] = { reps: 2, lapses: 0, interval: 5, ease: 2.5, due: day, reviews: 2, lastGrade: 'good',
+    lastReviewedAt: old + 'T09:00:00.000Z', lastReviewedDay: old, scheme: 'current' };
+  st.cardReviews.push({ d: day, id: 'supp-coaxial', g: 'good', ivl: 1, m: 0, n: 1, op: 'op-s1', prev: null });
+  st.formulaDay = { date: day, reviewIds: ['supp-coaxial', 'supp-pec-reflect'], newIds: [] };
+  st.formulaStudy = { id: 'fs-hostile', date: day, dayBound: true, queueIds: ['supp-pec-reflect'], done: 1, again: 0,
+    steps: {}, pressCount: 1, history: [{ id: 'supp-coaxial', grade: grade, day: day }],
+    _opAt: Date.now() - 60000, _opId: 'fs-hostile:1', completed: false };
+  return st;
+}
+
+test('a saved study session with a grade the app never writes: the look back and the graded card draw it as text', async function () {
+  var hub = H.createMockHub();
+  await hub.listen();
+  var D = await H.device(2, hub, { seed: hostileStudy(), init: WATCH });
+  var leaks = {};
+  for (var mode of ['policy', 'none']) {
+    var tab = await D.open({ bypassCSP: mode === 'none' });
+    var at = async function (where, n) {
+      await sleep(250);
+      var got = JSON.parse(await tab.ev(LOOK));
+      got.problems = D.problems.slice(n);
+      check(mode + ' ' + where + ': no page error', got.problems.length === 0, got.problems);
+      check(mode + ' ' + where + ': no script of the grade ran', got.owned === null, got.owned);
+      stray(got.markup).forEach(function (m) { (leaks[m] = leaks[m] || []).push(mode + ' ' + where); });
+    };
+    await tab.ev('window.__csp = []; window.__owned = null; 1');
+    await tab.go('#/formulas');
+    var n0 = D.problems.length;
+    await tab.click('#resume-btn');
+    await tab.until('!!document.getElementById("session-back")', 'the resumed session');
+    await at('the resumed card', n0);
+    n0 = D.problems.length;
+    await tab.click('#session-back');
+    await tab.until('!!document.getElementById("peek-resume")', 'the look back');
+    await at('the look back', n0);
+    check(mode + ' the look back: the grade is text', /formulaStudy\.grade\.attr/.test(await tab.ev('document.querySelector(".practice-meta").textContent')));
+    n0 = D.problems.length;
+    await tab.click('#peek-resume');
+    await tab.until('!!document.querySelector(\'[data-goto="0"]\')', 'the palette');
+    await tab.click('[data-goto="0"]');
+    await tab.until('!!document.querySelector(\'#fcard[data-card-id="supp-coaxial"]\')', 'the graded card');
+    await at('the graded card', n0);
+    check(mode + ' the graded card: the grade is text', /formulaStudy\.grade\.attr/.test(await tab.ev('document.querySelector(".practice-meta").textContent')));
+    await tab.close();
+  }
+  Object.keys(leaks).sort().forEach(function (m) {
+    check('the field ' + m + ' stays text', false, leaks[m].join(' '));
+  });
+  D.problems.length = 0;   // counted where they happened
+  await D.close();
+  await hub.close();
+});
+
 /* ——— The policy itself ——— */
 
 test('the Content-Security-Policy: every route with and without it, file:// and http', async function () {

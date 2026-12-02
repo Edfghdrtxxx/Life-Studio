@@ -33,6 +33,7 @@ PGRE.pwa = (function () {
   var PACK_LIST_KEY = BASE.href + '__life-studio/pack-caches';
   var MARKER = 'life-studio-pack-v1';                      // localStorage: a pack was installed here
   var CHECK_EVERY = 10 * 60000;
+  var CHECK_LIMIT = 30000;                                 // checkForUpdate waits no longer
 
   var MAGIC = 'LSPACK1\n';
   var FRONT = MAGIC.length + 11;                           // + ten digits + newline
@@ -73,6 +74,28 @@ PGRE.pwa = (function () {
       setTimeout(function () { resolve({}); }, limit || 8000);
       w.postMessage(message, [ch.port2]);
     });
+  }
+
+  // Ask the site now whether a newer build is out, and wait for the answer. 'none':
+  // the look finished, found no newer build, and this page runs the build in use;
+  // 'ready': an update waits; 'unknown': no answer within the time limit, the look
+  // failed, the site serves the build that this device took back because it did not
+  // start (a newer build all the same), or this page is not the build in use (another
+  // tab started an update, or the copy was made anew): a new start of the app helps.
+  // Sync asks before it offers to overwrite a version whose writer it cannot read
+  // (js/sync.js).
+  function checkForUpdate() {
+    return ask({ type: 'check' }, CHECK_LIMIT).then(function (out) {
+      if (out.result === 'ready') return 'ready';
+      if (out.result === 'barred') return 'unknown';   // the site serves the build this device took back
+      if (out.result !== 'same') return 'unknown';
+      // 'same' also when an update waits already: the site is the waiting version.
+      return ask({ type: 'status' }).then(function (s) {
+        if (s.ready || (registration && registration.waiting)) return 'ready';
+        var page = document.querySelector('meta[name="life-studio-version"]');    // written by sw.js
+        return page && s.version && page.content === s.version ? 'none' : 'unknown';
+      });
+    }).catch(function () { return 'unknown'; });
   }
 
   // A start looks for a new deploy by itself (sw.js); this is for an app that stays open.
@@ -399,6 +422,7 @@ PGRE.pwa = (function () {
     unbar: function () { return ask({ type: 'unbar' }); },
     forgetPack: forgetPack,
     applyUpdate: applyUpdate,
+    checkForUpdate: checkForUpdate,
     // Everything the Library page shows.
     info: function () {
       return Promise.all([packState(), ask({ type: 'status' }), keptKnown]).then(function (got) {

@@ -94,7 +94,9 @@ PGRE.subjectMemory = function (deck) {
     if (studied) { e.studied++; total.studied++; }
     if (!stc && !susp) { e.fresh++; total.fresh++; }
     // interval mix: fresh cards own bucket 0; suspended keep their interval.
-    var ivl = studied ? (stc.interval || 0) : 0;
+    // A stored interval that is not a number counts as 0 (the median and the
+    // buckets are numbers on the page).
+    var ivl = studied && typeof stc.interval === 'number' && isFinite(stc.interval) ? stc.interval : 0;
     var b = !studied ? 0 : ivl < 7 ? 1 : ivl < 21 ? 2 : ivl < 90 ? 3 : ivl < 365 ? 4 : 5;
     e.hz[b]++; total.hz[b]++;
     if (ivl >= mature) { e.held++; total.held++; }

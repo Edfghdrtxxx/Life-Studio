@@ -1131,10 +1131,19 @@ PGRE.store = {
           localStorage.setItem(this.KEY, blob);
         } catch (full) {
           // A phone has room for about 2.6 million characters: the extra
-          // browser copy gives way to the study data itself.
-          if (!sync) throw full;
-          localStorage.removeItem(this.KEY + '-backup');
-          localStorage.setItem(this.KEY, blob);
+          // browser copy gives way to the study data itself. When the state
+          // does not fit even then (a trial write of a large synced state,
+          // or a full disk), the copy is put back as it was: a refused write
+          // never costs the copy.
+          var copyKey = this.KEY + '-backup', copy = sync ? localStorage.getItem(copyKey) : null;
+          if (copy == null) throw full;
+          localStorage.removeItem(copyKey);
+          try {
+            localStorage.setItem(this.KEY, blob);
+          } catch (still) {
+            try { localStorage.setItem(copyKey, copy); } catch (back) { /* the room it had is free again */ }
+            throw still;
+          }
         }
       } catch (we) {
         this.state._rev = nextRev - 1;

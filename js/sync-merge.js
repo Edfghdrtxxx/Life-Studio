@@ -950,6 +950,17 @@ PGRE.syncMerge = (function () {
 
   /* ——— Is this a study state? Returns null, or what is wrong with it ——— */
 
+  /* The data format of this build, written into every version it sends
+     (js/sync.js). Raise it by one in the same change whenever what this build
+     accepts or writes changes so that an older build could refuse it: validate
+     below, the types of store.defaults() it reads, or checkEnvelope in
+     js/sync.js. An older build then offers no way out over such a version,
+     which would overwrite the newer build's work on every device.
+     node tools/test-sync-format.js fails until the number is raised. A change
+     to how a version is sealed or packed, or to a size cap, is not protected
+     by this number: an older build cannot read the envelope. */
+  var FORMAT = 1;
+
   function scan(root) {
     var stack = [[root, 0]], nodes = 0;
     while (stack.length) {
@@ -1025,7 +1036,7 @@ PGRE.syncMerge = (function () {
       };
     }
     var TYPE = {
-      s: isStr, id: isId, n: isNum, b: function (v) { return typeof v === 'boolean'; }, o: isObj,
+      s: isStr, id: isId, n: isNum, c: isCount, b: function (v) { return typeof v === 'boolean'; }, o: isObj,
       ids: function (v) { return Array.isArray(v) && v.every(isId); },
       strs: function (v) { return Array.isArray(v) && v.every(isStr); },
       nums: function (v) { return Array.isArray(v) && v.every(isNum); },
@@ -1055,7 +1066,14 @@ PGRE.syncMerge = (function () {
         planned: 'n', answered: 'n', correct: 'n', xp: 'n' },
       focusSessions: { startedAt: 's', endedAt: 's', seconds: 'n', goalMin: 'n', met: 'b' },
       cardReviews: { d: 's', id: 's', g: 's', op: 's' },
-      log: { kind: 's', text: 's', xp: 'n', ts: 's' }
+      log: { kind: 's', text: 's', xp: 'n', ts: 's' },
+      // The schedule of one Recall card (state.cards[id]): srs.gradeCard,
+      // migrateEasy10, requeueCuratedCards, the soft pins, and
+      // store.normalizeRecallState (_quarantined, _dueRepaired). NaN reaches
+      // the stored text as null. Other fields reach no page and stay free.
+      cards: { reps: 'c', lapses: 'c', interval: 'c', ease: 'c', reviews: 'c', due: 's', lastGrade: 's',
+        lastReviewedAt: 's', lastReviewedDay: 's', scheme: 's', lastReviewOpId: 's', softHold: 'b',
+        _quarantined: 's', _dueRepaired: 's' }
     };
     var COUNTED = { questions: Q_FIELDS, topics: T_FIELDS, mistakes: M_FIELDS };
     /* '' when every field of the record has its type, else the first that has not. */
@@ -1088,10 +1106,19 @@ PGRE.syncMerge = (function () {
     }
     function sitting(e) { return exam(e) && sittingField(e) === ''; }
     function noteRec(v) { return isStr(v) || shaped(SPEC.notes)(v); }
+    /* The card before a grade (cardReviews[].prev, reviewUndos[].prev): an
+       undo, or a merge that applies one (store._mergeFromDisk), puts it back
+       in cards. '' when it is absent, null or a card record. */
+    function prevField(rec) {
+      if (!isObj(rec) || rec.prev == null) return '';
+      if (!isObj(rec.prev)) return 'prev';
+      var f = fieldOf(SPEC.cards, rec.prev);
+      return f ? 'prev.' + f : '';
+    }
     var rules = {
       questions: counted(Q_FIELDS), topics: counted(T_FIELDS),
       mistakes: function (v) { return counted(M_FIELDS)(v) && shaped(SPEC.mistakes)(v); },
-      cards: isObj,
+      cards: shaped(SPEC.cards),
       userCards: shaped(SPEC.userCards),
       notes: noteRec, cardNotes: noteRec,
       bookmarks: plain, formulaSuspended: plain,
@@ -1101,10 +1128,11 @@ PGRE.syncMerge = (function () {
       sessions: shaped(SPEC.sessions),
       exams: sitting,
       focusSessions: shaped(SPEC.focusSessions),
-      cardReviews: shaped(SPEC.cardReviews),
+      cardReviews: function (v) { return shaped(SPEC.cardReviews)(v) && prevField(v) === ''; },
       log: shaped(SPEC.log),
       contentMeta: isObj,
-      tombstones: isObj, reviewUndos: isObj, formulaPinFacts: isObj, packReceipts: notNull,
+      tombstones: isObj, reviewUndos: function (v) { return isObj(v) && prevField(v) === ''; },
+      formulaPinFacts: isObj, packReceipts: notNull,
       reviewMonths: months
     };
     /* The field of a refused record, or '' when the record as a whole is wrong. */
@@ -1115,6 +1143,7 @@ PGRE.syncMerge = (function () {
       if (SPEC[part] && (f = fieldOf(SPEC[part], rec))) return f;
       if (part === 'attempts' && typeof rec.ts !== 'string') return 'ts';
       if (part === 'exams') return sittingField(rec);
+      if (part === 'cardReviews' || part === 'reviewUndos') return prevField(rec);
       return '';
     }
     for (k in rules) {
@@ -1183,6 +1212,7 @@ PGRE.syncMerge = (function () {
     pickSync: pickSync,
     replace: replace,
     applyInPlace: applyInPlace,
+    FORMAT: FORMAT,
     validate: validate,
     check: check
   };
