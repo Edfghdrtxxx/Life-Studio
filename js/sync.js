@@ -1423,7 +1423,8 @@ PGRE.sync = (function () {
   /* The newest version above the agreement of this device and below `newest`
      that opens here and that this build can use, taken in as a round takes in
      a version. One that does not open, or that cannot be used, is passed over
-     for the one below it. Any other failure stops.
+     for the one below it, except one that names a newer format: it proves
+     that a newer build exists, so the way out stops. Any other failure stops.
 
      A push of this device whose answer is not in: the versions read here say
      whether it is in. Only one push can make a number, and each version names
