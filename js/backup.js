@@ -1,6 +1,8 @@
 /* Disk snapshot client for committed progress JSON.
    Posts the value localStorage already accepted, never uncommitted memory.
-   A failed snapshot never sets store._persistFailed and never rolls back a grade. */
+   A failed snapshot never sets store._persistFailed and never rolls back a grade.
+   The helper runs on the Mac (127.0.0.1:4790): only the Mac's local copy
+   asks it anything (PGRE.localHelperAvailable); elsewhere nothing is sent. */
 window.PGRE = window.PGRE || {};
 
 PGRE.backup = (function () {
@@ -23,6 +25,16 @@ PGRE.backup = (function () {
 
   function endpoint() {
     return PGRE.backup.endpoint || DEFAULT_ENDPOINT;
+  }
+
+  /* Only the Mac's local copy (the file:// page, or a page this computer
+     serves) can reach the helper. The published site and the phone send
+     nothing: no copy after a save, no Back up now, no list or read back.
+     PGRE.localHelperAvailable is in js/status.js, which loads after this
+     file: it is looked up at each call, and without it nothing is sent. */
+  var OFF_HERE = 'the disk backup works only in the Mac\'s local copy of Life Studio';
+  function helperHere() {
+    return typeof PGRE.localHelperAvailable === 'function' && !!PGRE.localHelperAvailable();
   }
 
   function token() {
@@ -125,6 +137,7 @@ PGRE.backup = (function () {
   }
 
   function postSnapshot(blob) {
+    if (!helperHere()) return Promise.resolve({ ok: false, error: OFF_HERE });
     if (PGRE.store && PGRE.store.withoutSyncText) blob = PGRE.store.withoutSyncText(blob);
     if (!blob) return Promise.resolve({ ok: false, error: 'no committed progress to copy' });
     if (!token()) return Promise.resolve({ ok: false, error: 'set a backup token on the Library page' });
@@ -245,6 +258,7 @@ PGRE.backup = (function () {
   }
 
   function noteCommitted(blob) {
+    if (!helperHere()) return;
     if (typeof blob === 'string' && blob) lastCommittedBlob = blob;
     var last = PGRE.backup.lastAck;
     if (!last) {
@@ -263,6 +277,7 @@ PGRE.backup = (function () {
   }
 
   function list() {
+    if (!helperHere()) return Promise.resolve({ ok: false, error: OFF_HERE, snapshots: [] });
     if (!token()) return Promise.resolve({ ok: false, error: 'set a backup token on the Library page', snapshots: [] });
     if (typeof window.fetch !== 'function') {
       return Promise.resolve({ ok: false, error: 'fetch is unavailable', snapshots: [] });
@@ -282,6 +297,7 @@ PGRE.backup = (function () {
   }
 
   function fetchSnapshot(id) {
+    if (!helperHere()) return Promise.resolve({ ok: false, error: OFF_HERE });
     if (!id) return Promise.resolve({ ok: false, error: 'snapshot id required' });
     var url = endpoint() + (endpoint().indexOf('?') >= 0 ? '&' : '?') + 'id=' + encodeURIComponent(id);
     return window.fetch(url, { method: 'GET', headers: headers() }).then(function (response) {
@@ -310,6 +326,7 @@ PGRE.backup = (function () {
   }
 
   function restoreSnapshot(id) {
+    if (!helperHere()) return Promise.resolve({ ok: false, error: OFF_HERE });
     var current = null;
     try { current = localStorage.getItem(PGRE.store.KEY); } catch (e) { current = null; }
     if (!current) return Promise.resolve({ ok: false, error: 'no committed progress to secure' });
@@ -368,7 +385,11 @@ PGRE.backup = (function () {
     if (tokenInput && tokenInput !== document.activeElement) tokenInput.value = token();
     if (status) {
       var ack = PGRE.backup.lastAck;
-      if (!token()) {
+      if (!helperHere()) {
+        status.textContent = 'The disk backup works only in the Mac\'s local copy of Life Studio, ' +
+          'the page opened from the file on the Mac. At this address it is off and sends nothing. ' +
+          'Export progress still saves a copy of everything.';
+      } else if (!token()) {
         status.textContent = 'No backup token is set. The browser safety copy still refreshes every 20 saves until a disk snapshot is verified. Paste the helper token to start disk snapshots.';
       } else if (ack && ack.verified) {
         status.textContent = 'Last disk backup: ' + formatTime(ack.at || ack.savedAt);
@@ -458,8 +479,26 @@ PGRE.backup = (function () {
     });
   }
 
+  /* Off the Mac the card keeps its title and says why it is off; the
+     token field, the buttons and the snapshot list go. */
+  function hideControls(root) {
+    var ids = ['backup-token-input', 'backup-list', 'backup-restore-confirm', 'backup-warning'];
+    for (var i = 0; i < ids.length; i++) {
+      var el = document.getElementById(ids[i]);
+      if (el) el.hidden = true;
+    }
+    var label = root && root.querySelector ? root.querySelector('.backup-token-label') : null;
+    if (label) label.hidden = true;
+    var btn = document.getElementById('backup-now-btn');
+    if (btn && btn.parentNode) btn.parentNode.hidden = true;
+  }
+
   function wireLibrary(root) {
     paint();
+    if (!helperHere()) {
+      hideControls(root);
+      return;
+    }
     refreshList();
     var tokenInput = document.getElementById('backup-token-input');
     if (tokenInput) {
@@ -493,6 +532,7 @@ PGRE.backup = (function () {
   }
 
   function flushOnHide() {
+    if (!helperHere()) return;
     var blob = committedBlob();
     if (!blob || !token()) return;
     var last = PGRE.backup.lastAck;

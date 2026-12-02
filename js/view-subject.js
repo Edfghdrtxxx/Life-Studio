@@ -143,7 +143,7 @@ PGRE.views = PGRE.views || {};
         stat(fmt(mem.held), '', 'Held 3 weeks or more',
              'interval ≥ ' + (PGRE.srs.matureDays ? PGRE.srs.matureDays() : 21) + ' d') +
         stat(acc, '', 'Recall, 30 days', accSub) +
-        stat(String(mem.medianIvl) + ' d', '', 'Median interval', 'lifetime ' + life) +
+        stat(esc(mem.medianIvl) + ' d', '', 'Median interval', 'lifetime ' + life) +
       '</div>' +
       '<h3 class="mem-h">Interval mix</h3>' + hzHTML(mem, subjectId) +
       '<h3 class="mem-h">Coming due</h3>' + forecastHTML(mem);

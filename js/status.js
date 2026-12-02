@@ -193,7 +193,10 @@ window.PGRE = window.PGRE || {};
     var store = PGRE.store || {};
     var state = store.state || {};
     var date = (typeof store.today === 'function') ? store.today() : localDay(new Date());
-    var todayState = (state.today && state.today.date === date) ? state.today : {};
+    // A day a day or two ahead is today's too: another device in a later
+    // time zone answered on its day, and rollDay keeps it (store.dayAhead).
+    var todayState = (state.today && (state.today.date === date ||
+      (typeof store.dayAhead === 'function' && store.dayAhead(state.today.date, date)))) ? state.today : {};
     var studySeconds = nonNegative((state.studyLog || {})[date]);
     var settings = state.settings || {};
     var streak = state.streak || {};
