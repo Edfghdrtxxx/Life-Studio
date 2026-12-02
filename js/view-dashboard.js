@@ -1330,8 +1330,8 @@ PGRE.views.dashboard = (function () {
       s.log.slice(0, 6).forEach(function (e) {
         html += '<li><span class="act-dot act-' + ui.esc(e.kind) + '" aria-hidden="true"></span>' +
           '<span class="act-text">' + ui.esc(e.text) + '</span>' +
-          (e.xp ? '<span class="act-xp">+' + e.xp + ' XP</span>' : '') +
-          '<span class="act-time">' + ui.timeAgo(e.ts) + '</span></li>';
+          (e.xp ? '<span class="act-xp">+' + ui.esc(e.xp) + ' XP</span>' : '') +
+          '<span class="act-time">' + ui.esc(ui.timeAgo(e.ts)) + '</span></li>';
       });
       html += '</ul>';
     }

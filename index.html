@@ -2,6 +2,16 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <!-- Content-Security-Policy. Scripts run only from this site's own files: no
+       inline script, no event-handler attribute, no javascript: address, no
+       eval. No plugin, no <base> to elsewhere, no form sent by navigation (no
+       screen sends one). Synced text that reaches the page as markup (the
+       student's own cards keep theirs on purpose) therefore cannot run a
+       script. Images, frames, fonts, styles and connections are not limited:
+       inline style attributes are used everywhere, wiki pages frame local
+       files, and tests use loopback ports. Before every other tag that loads
+       anything. -->
+  <meta http-equiv="Content-Security-Policy" content="script-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">

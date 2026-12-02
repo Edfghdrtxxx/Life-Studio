@@ -162,6 +162,12 @@ PGRE.views.exam = (function () {
     var mm = (h ? String(m).padStart(2, '0') : String(m));
     return (h ? h + ':' : '') + mm + ':' + String(s).padStart(2, '0');
   }
+  /* What a sitting's format is called. A sitting synced from another device
+     can name a format this version does not know: it gets a plain name. */
+  function formatLabel(format) {
+    var meta = PGRE.examEngine.FORMAT_META;
+    return Object.prototype.hasOwnProperty.call(meta, format) ? meta[format].label : 'Other format';
+  }
   function fmtDate(iso) {
     var d = new Date(iso);
     return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ' · ' +
@@ -191,7 +197,8 @@ PGRE.views.exam = (function () {
   }
 
   function answeredCount(exam) {
-    return exam.order.filter(function (qid) { return exam.answers[qid] != null; }).length;
+    var answers = exam.answers || {};
+    return (exam.order || []).filter(function (qid) { return answers[qid] != null; }).length;
   }
 
   /* ——————————————————————————— Setup ——————————————————————————— */
@@ -240,8 +247,8 @@ PGRE.views.exam = (function () {
       var remain = Math.max(0, act.limitSec - act.durationSec);
       html += '<div class="card exam-resume">' +
         '<h2>Resume your sitting</h2>' +
-        '<p class="muted">A ' + eng.FORMAT_META[act.format].label + ' exam is in progress — ' +
-        doneN + ' of ' + act.order.length + ' answered, ' + fmtClock(remain) + ' on the clock' +
+        '<p class="muted">A ' + PGRE.ui.esc(formatLabel(act.format)) + ' exam is in progress — ' +
+        doneN + ' of ' + (act.order || []).length + ' answered, ' + fmtClock(remain) + ' on the clock' +
         (act.paused ? ' (paused)' : '') + '.</p>' +
         '<div class="btn-row">' +
           '<button class="btn btn-primary" id="exam-resume-go">Resume exam</button>' +
@@ -382,11 +389,13 @@ PGRE.views.exam = (function () {
       hist.forEach(function (x) {
         var pct = x.total ? Math.round(100 * x.raw / x.total) : 0;
         var scale = eng.scaleDisplay ? eng.scaleDisplay(x) : { scaled: x.scaledEst, official: !!x.scaledOfficial };
-        html += '<a class="exam-hist-row" href="#/exam/review/' + PGRE.ui.esc(x.id) + '">' +
-          '<span class="exam-hist-when">' + fmtDate(x.submittedAt) + '</span>' +
-          '<span class="chip">' + eng.FORMAT_META[x.format].label + '</span>' +
-          '<span class="exam-hist-score">' + x.raw + ' / ' + x.total + ' · ' + pct + '%</span>' +
-          '<span class="exam-hist-scaled">' + (scale.official ? '' : '~') + scale.scaled + ' scaled</span>' +
+        // Every value is the sitting's own, and a sitting can come from another device.
+        var esc = PGRE.ui.esc;
+        html += '<a class="exam-hist-row" href="#/exam/review/' + esc(x.id) + '">' +
+          '<span class="exam-hist-when">' + esc(fmtDate(x.submittedAt)) + '</span>' +
+          '<span class="chip">' + esc(formatLabel(x.format)) + '</span>' +
+          '<span class="exam-hist-score">' + esc(x.raw) + ' / ' + esc(x.total) + ' · ' + esc(pct) + '%</span>' +
+          '<span class="exam-hist-scaled">' + (scale.official ? '' : '~') + esc(scale.scaled) + ' scaled</span>' +
         '</a>';
       });
       html += '</div>';
@@ -404,6 +413,9 @@ PGRE.views.exam = (function () {
   function renderRoom() {
     var exam = PGRE.examEngine.active();
     if (!exam) { location.hash = '#/exam'; return; }
+    // A sitting synced from another device may lack the lists the room keeps.
+    if (!Array.isArray(exam.flags)) exam.flags = [];
+    if (!exam.answers || typeof exam.answers !== 'object' || Array.isArray(exam.answers)) exam.answers = {};
     setFullscreen(true);
 
     var eng = PGRE.examEngine;
@@ -412,7 +424,7 @@ PGRE.views.exam = (function () {
         '<div class="exam-bar">' +
           '<div class="exam-bar-left">' +
             '<span class="exam-title">' + PGRE.ui.esc(exam.title || 'Mock exam') + '</span>' +
-            '<span class="chip">' + eng.FORMAT_META[exam.format].label + '</span>' +
+            '<span class="chip">' + PGRE.ui.esc(formatLabel(exam.format)) + '</span>' +
           '</div>' +
           '<div class="exam-timer" id="exam-timer" role="timer" aria-live="off">–:––</div>' +
           '<div class="exam-bar-right">' +
@@ -954,7 +966,7 @@ PGRE.views.exam = (function () {
     var cells = '';
     order.forEach(function (qid, i) {
       var q = PGRE.questionById(qid);
-      var right = !!q && exam.answers[qid] != null && exam.answers[qid] === q.answer;
+      var right = !!q && !!exam.answers && exam.answers[qid] != null && exam.answers[qid] === q.answer;
       var flagged = flags.indexOf(qid) !== -1;
       cells += '<button type="button" class="pal-cell ' + (right ? 'is-correct' : 'is-wrong') +
         (flagged ? ' is-flagged' : '') + '" data-review-goto="' + i + '" aria-label="Question ' + (i + 1) +
@@ -1128,21 +1140,21 @@ PGRE.views.exam = (function () {
     var html = '<div class="card exam-result-hero">' +
       '<div class="exam-result-head">' +
         '<a class="btn btn-ghost btn-sm" href="#/exam">← All simulations</a>' +
-        '<span class="chip">' + eng.FORMAT_META[exam.format].label + '</span>' +
-        '<span class="muted">' + fmtDate(exam.submittedAt) + '</span>' +
+        '<span class="chip">' + ui.esc(formatLabel(exam.format)) + '</span>' +
+        '<span class="muted">' + ui.esc(fmtDate(exam.submittedAt)) + '</span>' +
       '</div>' +
-      '<div class="summary-score">' + exam.raw + ' / ' + exam.total +
-        '<span class="summary-pct">' + pct + '%</span></div>' +
+      '<div class="summary-score">' + ui.esc(exam.raw) + ' / ' + ui.esc(exam.total) +
+        '<span class="summary-pct">' + ui.esc(pct) + '%</span></div>' +
       '<p class="muted">' + verdict + '</p>' +
       '<div class="stat-row exam-result-stats">' +
-        ui.statTile('Raw score', exam.raw + ' / ' + exam.total) +
+        ui.statTile('Raw score', ui.esc(exam.raw) + ' / ' + ui.esc(exam.total)) +
         (scale.official
-          ? ui.statTile('Scaled score', String(scale.scaled), scaledSub)
-          : ui.statTile('Scaled estimate', '~' + scale.scaled, 'ballpark, not ETS-equated')) +
-        ui.statTile('Time used', fmtDur(exam.durationSec), 'of ' + fmtDur(exam.limitSec)) +
+          ? ui.statTile('Scaled score', ui.esc(scale.scaled), scaledSub)
+          : ui.statTile('Scaled estimate', '~' + ui.esc(scale.scaled), 'ballpark, not ETS-equated')) +
+        ui.statTile('Time used', ui.esc(fmtDur(exam.durationSec)), 'of ' + ui.esc(fmtDur(exam.limitSec))) +
         flaggedTile(exam) +
       '</div>' +
-      (exam.missing ? '<p class="muted exam-missing-note">' + exam.missing + ' question' +
+      (exam.missing ? '<p class="muted exam-missing-note">' + ui.esc(exam.missing) + ' question' +
         (exam.missing === 1 ? '' : 's') + ' could not be matched to the current bank and ' +
         (exam.missing === 1 ? 'was' : 'were') + ' scored as incorrect — the bank changed ' +
         'since this sitting.</p>' : '') +
@@ -1159,7 +1171,7 @@ PGRE.views.exam = (function () {
       html += '<div class="exam-topic-row">' +
         '<span class="exam-topic-name">' + ui.monogram(t) + ' ' + t.name + '</span>' +
         '<span class="exam-topic-meter">' + ui.meter(tp) + '</span>' +
-        '<span class="exam-topic-score">' + pt.right + '/' + pt.total + ' · ' + tp + '%</span>' +
+        '<span class="exam-topic-score">' + ui.esc(pt.right) + '/' + ui.esc(pt.total) + ' · ' + ui.esc(tp) + '%</span>' +
       '</div>';
     });
     html += '</div><p class="muted exam-topic-foot">This breakdown feeds the weak-topic ranking in ' +
@@ -1462,8 +1474,8 @@ PGRE.views.exam = (function () {
 
   function reviewCard(exam, qid, i) {
     var ui = PGRE.ui, q = PGRE.questionById(qid);
-    var flagged = exam.flags.indexOf(qid) !== -1;
-    var picked = exam.answers[qid] != null ? exam.answers[qid] : null;
+    var flagged = (exam.flags || []).indexOf(qid) !== -1;
+    var picked = exam.answers && exam.answers[qid] != null ? exam.answers[qid] : null;
     if (!q) {
       return '<div class="card exam-review-q' + (flagged ? ' is-flagged' : '') + '"><div class="miss-head">' +
         '<span class="muted">Question ' + (i + 1) + ' — no longer in the bank</span></div></div>';

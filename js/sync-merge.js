@@ -39,6 +39,8 @@ PGRE.syncMerge = (function () {
   var LOG_CAP = 60;        // store.log
   var MAX_DEPTH = 60;
   var MAX_NODES = 4000000;
+  var CAP = 1e9;           // above any real count: xp, seconds, answers (validate)
+  var MAX_EXAM = 1000;     // questions in one sitting; the longest format has 100
 
   function own(o, k) { return !!o && Object.prototype.hasOwnProperty.call(o, k); }
   function get(o, k) { return own(o, k) ? o[k] : undefined; }
@@ -873,7 +875,7 @@ PGRE.syncMerge = (function () {
     if (!isObj(st)) return 'not a study state';
     var bad = scan(st);
     if (bad) return bad;
-    if (typeof st.xp !== 'number' || !isFinite(st.xp) || st.xp < 0 || !isObj(st.today)) return 'xp or today';
+    if (typeof st.xp !== 'number' || !isFinite(st.xp) || st.xp < 0 || st.xp > CAP || !isObj(st.today)) return 'xp or today';
     var d = PGRE.store.defaults(), i, k;
     for (k in d) {
       if (!own(d, k) || DEVICE_KEYS.indexOf(k) !== -1 || !own(st, k)) continue;
@@ -887,11 +889,40 @@ PGRE.syncMerge = (function () {
     if (!own(st.migrations, 'ankiReset2026')) return 'migrations';
 
     function isNum(v) { return typeof v === 'number' && isFinite(v); }
-    function isCount(v) { return isNum(v) && v >= 0; }
+    // A counter of this app never comes near CAP; a larger one is not real,
+    // and a loop or a sum over it must not freeze the page.
+    function isCount(v) { return isNum(v) && v >= 0 && v <= CAP; }
     function plain(v) { return v === null || typeof v !== 'object'; }
     function notNull(v) { return v != null && !Array.isArray(v); }
     function optObj(v) { return v == null || isObj(v); }
     function strOrNull(v) { return v == null || typeof v === 'string'; }
+    function isStr(v) { return typeof v === 'string'; }
+    // An id is also used as the name of an entry somewhere in the app.
+    function isId(v) { return typeof v === 'string' && !badKey(v); }
+    function every(test) {
+      return function (v) {
+        if (Array.isArray(v)) return v.every(test);
+        return isObj(v) && Object.keys(v).every(function (k) { return v[k] == null || test(v[k]); });
+      };
+    }
+    var TYPE = {
+      s: isStr, id: isId, n: isNum, b: function (v) { return typeof v === 'boolean'; }, o: isObj,
+      ids: function (v) { return Array.isArray(v) && v.every(isId); },
+      strs: function (v) { return Array.isArray(v) && v.every(isStr); },
+      nums: function (v) { return Array.isArray(v) && v.every(isNum); },
+      numMap: function (v) { return !Array.isArray(v) && every(isNum)(v); },
+      strMap: function (v) { return !Array.isArray(v) && every(isStr)(v); },
+      topicRows: function (v) { return !Array.isArray(v) && every(shaped({ right: 'n', total: 'n' }))(v); }
+    };
+    /* The type of each field this app writes into such a record. A field may
+       be absent or null: an older record lacks a newer field. */
+    function shaped(spec) {
+      return function (rec) {
+        if (!isObj(rec)) return false;
+        for (var f in spec) if (own(spec, f) && rec[f] != null && !TYPE[spec[f]](rec[f])) return false;
+        return true;
+      };
+    }
     function counted(fields) {
       return function (rec) {
         return isObj(rec) && fields.every(function (f) { return rec[f] == null || isCount(rec[f]); });
@@ -902,18 +933,44 @@ PGRE.syncMerge = (function () {
         return isObj(m[s]) && Object.keys(m[s]).every(function (f) { return isCount(m[s][f]); });
       });
     }
+    // gamify.recordAnswer / recordExamAnswer, srs.setLastAssess.
+    var attempt = shaped({ ts: 's', qid: 'id', topic: 'id', picked: 'n', answer: 'n', correct: 'b', ms: 'n',
+      sid: 'id', mode: 's', confidence: 's', tags: 'strs', assess: 'o' });
+    // exam-engine create, submit, markGuessed. The format is text: one this
+    // version does not know is shown under a plain name (js/view-exam.js).
+    var exam = shaped({ id: 'id', startedAt: 's', submittedAt: 's', format: 's', source: 's', title: 's',
+      seed: 'n', order: 'ids', answers: 'numMap', flags: 'ids', guessed: 'ids', guessOrigin: 'strMap',
+      cursor: 'n', paused: 'b', durationSec: 'n', qSec: 'numMap', limitSec: 'n', raw: 'n', total: 'n',
+      scaledEst: 'n', scaledOfficial: 'b', missing: 'n', perTopic: 'topicRows' });
+    // A sitting in progress always has its questions (exam-engine create);
+    // the exam room cannot open one without them.
     function sitting(e) {
-      return isObj(e) && (e.order == null || Array.isArray(e.order)) && optObj(e.answers) &&
-        (e.flags == null || Array.isArray(e.flags)) && strOrNull(e.startedAt) && strOrNull(e.submittedAt);
+      return exam(e) && (e.order == null || (Array.isArray(e.order) && e.order.length <= MAX_EXAM)) &&
+        (e.submittedAt != null || Array.isArray(e.order)) &&
+        optObj(e.answers) && (e.flags == null || Array.isArray(e.flags));
     }
+    var mistake = shaped({ lastPick: 'n', wrongPicks: 'nums', srs: 'o' });
+    // A note was once its bare text; now { text, updatedAt } (js/notes.js).
+    var note = shaped({ text: 's', updatedAt: 's' });
+    function noteRec(v) { return isStr(v) || note(v); }
     var rules = {
-      questions: counted(Q_FIELDS), topics: counted(T_FIELDS), mistakes: counted(M_FIELDS),
-      cards: isObj, userCards: isObj, notes: notNull, cardNotes: notNull,
+      questions: counted(Q_FIELDS), topics: counted(T_FIELDS),
+      mistakes: function (v) { return counted(M_FIELDS)(v) && mistake(v); },
+      cards: isObj,
+      userCards: shaped({ id: 's', kind: 's', subject: 's', front: 's', back: 's', note: 's', name: 's',
+        createdAt: 's', updatedAt: 's' }),
+      notes: noteRec, cardNotes: noteRec,
       bookmarks: plain, formulaSuspended: plain,
       studyLog: isCount, timerStats: isCount, achievements: plain, migrations: plain, settings: plain,
       daysActive: function (v) { return typeof v === 'string'; },
-      attempts: function (a) { return isObj(a) && typeof a.ts === 'string'; },
-      sessions: isObj, exams: sitting, focusSessions: isObj, cardReviews: isObj, log: isObj,
+      attempts: function (a) { return attempt(a) && typeof a.ts === 'string'; },
+      sessions: shaped({ id: 'id', mode: 's', topicId: 's', label: 's', pack: 's', startedAt: 's', endedAt: 's',
+        planned: 'n', answered: 'n', correct: 'n', xp: 'n' }),
+      exams: sitting,
+      focusSessions: shaped({ startedAt: 's', endedAt: 's', seconds: 'n', goalMin: 'n', met: 'b' }),
+      cardReviews: shaped({ d: 's', id: 's', g: 's', op: 's' }),
+      log: shaped({ kind: 's', text: 's', xp: 'n', ts: 's' }),
+      contentMeta: isObj,
       tombstones: isObj, reviewUndos: isObj, formulaPinFacts: isObj, packReceipts: notNull,
       reviewMonths: months
     };
@@ -927,8 +984,13 @@ PGRE.syncMerge = (function () {
       'lastAgentReceipt'];
     for (i = 0; i < objects.length; i++) if (!optObj(st[objects[i]])) return objects[i];
     var t = st.today;
-    if (!strOrNull(t.date) || (t.topics != null && !Array.isArray(t.topics)) ||
-        (t.claimed != null && !Array.isArray(t.claimed)) || !optObj(t.qotd)) return 'today';
+    if (!strOrNull(t.date) || (t.topics != null && !TYPE.ids(t.topics)) ||
+        (t.claimed != null && !Array.isArray(t.claimed)) || !optObj(t.qotd) ||
+        (t.qotd && !shaped({ qid: 'id', correct: 'b', picked: 'n' })(t.qotd))) return 'today';
+    var day = st.formulaDay;
+    if (day && ((day.reviewIds != null && !TYPE.ids(day.reviewIds)) || (day.newIds != null && !TYPE.ids(day.newIds)))) {
+      return 'formulaDay';
+    }
     if (['answered', 'correct', 'run', 'bestRun', 'planTasks', 'examAnswered'].some(function (f) {
       return t[f] != null && !isCount(t[f]);
     })) return 'today';
@@ -941,7 +1003,8 @@ PGRE.syncMerge = (function () {
     }
     for (k in d.settings) {
       if (own(d.settings, k) && own(st.settings, k) && st.settings[k] != null &&
-          typeof st.settings[k] !== typeof d.settings[k]) return 'settings';
+          (typeof st.settings[k] !== typeof d.settings[k] ||
+           (typeof st.settings[k] === 'number' && !isFinite(st.settings[k])))) return 'settings';
     }
     return null;
   }

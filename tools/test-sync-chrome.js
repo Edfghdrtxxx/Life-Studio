@@ -204,6 +204,7 @@ async function device(which, hub, opts) {
     var sid = (await b.send('Target.attachToTarget', { targetId: target, flatten: true })).sessionId;
     var tab = { target: target, sid: sid };
     b.on(sid, function (m) {
+      if (o.events) o.events(m);   // a test that reads more of the browser's events
       if (m.method === 'Network.requestWillBeSent' && GUARDED.test(m.params.request.url)) guard.sent++;
       if (m.method === 'Network.requestWillBeSent' && /\/repos\//.test(m.params.request.url)) D.asked.push(m.params.request.url);
       if (m.method === 'Network.responseReceived' && GUARDED.test(m.params.response.url)) guard.answered++;
@@ -218,8 +219,12 @@ async function device(which, hub, opts) {
     await b.send('Network.setBlockedURLs', { urls: BLOCK }, sid);
     await b.send('Runtime.enable', {}, sid);
     await b.send('Page.enable', {}, sid);
+    if (o.events) await b.send('Log.enable', {}, sid);
+    // The page as if index.html had no Content-Security-Policy (a comparison run).
+    if (o.bypassCSP) await b.send('Page.setBypassCSP', { enabled: true }, sid);
     var init = 'window.__LS_SYNC_API = ' + JSON.stringify(opts.noHub ? null : hub.url) + ';' +
       'window.__LS_SYNC_TIMING = ' + JSON.stringify(Object.assign({}, STILL, opts.timing || {})) + ';';
+    if (opts.init) init += opts.init;
     // The passive study clock credits every click; here each second must be known.
     init += '(function () { var real = EventTarget.prototype.addEventListener; EventTarget.prototype.addEventListener = function (t, f) {' +
       'if (typeof f === "function" && (f.name === "beat" || /beat\\(\\); flush/.test(String(f)))) return; return real.apply(this, arguments); }; })();';
@@ -338,7 +343,7 @@ async function pair(opts) {
   var hub = createMockHub(opts.hub);
   await hub.listen();
   var P = { hub: hub };
-  P.A = await device(1, hub, { seed: opts.seed || richState(), timing: opts.timing });
+  P.A = await device(1, hub, { seed: opts.seed || richState(), timing: opts.timing, init: opts.init });
   P.a = await P.A.open();
   await connectFirst(P.a, hub);
   await P.a.click('[data-sync="seed"]');
@@ -346,7 +351,7 @@ async function pair(opts) {
   await idle(P.a);
   P.code = await pairingCode(P.a);
   if (!opts.only1) {
-    P.B = await device(2, hub, { timing: opts.timing });
+    P.B = await device(2, hub, { timing: opts.timing, init: opts.init });
     P.b = await P.B.open();
     await pasteCode(P.b, P.code);
     await P.b.click('[data-sync="use"]');
@@ -1937,10 +1942,22 @@ async function main() {
   if (failed.length) { failed.slice(0, 40).forEach(function (f) { console.log('  - ' + f); }); process.exitCode = 1; }
 }
 // A case that broke off can leave its hub and its Chrome running: end them too.
-main().catch(function (e) { console.error(e); process.exitCode = 1; }).then(function () {
-  LAUNCHED.forEach(function (b) {
-    try { b.proc.kill('SIGKILL'); } catch (e) { /* gone */ }
-    try { fs.rmSync(b.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (e) { /* the system clears it */ }
+function run() {
+  main().catch(function (e) { console.error(e); process.exitCode = 1; }).then(function () {
+    LAUNCHED.forEach(function (b) {
+      try { b.proc.kill('SIGKILL'); } catch (e) { /* gone */ }
+      try { fs.rmSync(b.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (e) { /* the system clears it */ }
+    });
+    process.exit(process.exitCode || 0);
   });
-  process.exit(process.exitCode || 0);
-});
+}
+if (require.main === module) run();
+
+/* The harness, for another test file (tools/test-sync-hostile-chrome.js): it
+   empties CASES, adds its own with test(), and calls run(). */
+module.exports = {
+  CASES: CASES, test: test, run: run, check: check, eq: eq, canon: canon, sleep: sleep, iso: iso, TODAY: TODAY,
+  richState: richState, device: device, pair: pair, pasteCode: pasteCode, pairingCode: pairingCode,
+  ok: ok, idle: idle, keyOf: keyOf, forge: forge, openVersion: openVersion, synced: synced, ACT: ACT,
+  createMockHub: createMockHub
+};

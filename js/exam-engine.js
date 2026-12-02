@@ -15,6 +15,13 @@ PGRE.examEngine = (function () {
     '100x170': { questions: 100, minutes: 170, label: '100 questions · 170 min' }
   };
 
+  /* What a sitting's format is called. A sitting synced from another device
+     can name a format this version does not know (a later one): it is still
+     listed, under a plain name, instead of breaking the screen. */
+  function formatLabel(format) {
+    return Object.prototype.hasOwnProperty.call(FORMAT_META, format) ? FORMAT_META[format].label : 'Other format';
+  }
+
   /* Official GRE Physics content weights (ETS test-content outline), keyed on
      this app's topic ids. Order is the draw/report order. Sums to 100. */
   var WEIGHTS = [
@@ -466,7 +473,7 @@ PGRE.examEngine = (function () {
     if (td.answered + td.examAnswered >= 30) PGRE.store.state.flags.marathonDay = true;
     PGRE.gamify.addXP(150 + raw, '· mock exam complete'); // +150 completion, +1 / correct
     PGRE.store.log('exam', 'Mock exam: ' + raw + ' / ' + exam.total + ' (' +
-      FORMAT_META[exam.format].label + ')', 150 + raw);
+      formatLabel(exam.format) + ')', 150 + raw);
     PGRE.gamify.checkAchievements();
     // A retry sets the flag so a successful save clears the failure toast.
     if (retrying) PGRE.store._persistFailed = true;

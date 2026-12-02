@@ -85,6 +85,15 @@ window.PGRE = window.PGRE || {};
      duplicate id (PGRE.DUPLICATE_OF) keeps that id in `qid`, names the
      canonical id in `dupOf` (null otherwise), and its texts and keep-failing
      flag come from the canonical question, the one practice uses. */
+  /* A row synced from another device can carry any text; the agents that
+     read this summary get an id only when it looks like one, else null. */
+  var ID = /^[A-Za-z0-9._:-]{1,80}$/;
+  function idOrNull(v) { return typeof v === 'string' && ID.test(v) ? v : null; }
+  function ids(row, fields) {
+    fields.forEach(function (f) { if (f in row) row[f] = idOrNull(row[f]); });
+    return row;
+  }
+
   function attemptResults(state, date, texts) {
     var mistakes = state.mistakes || {};
     var pool = {};
@@ -114,11 +123,11 @@ window.PGRE = window.PGRE || {};
         }
         return {
           ts: row.ts,
-          sessionId: row.sid || null,
-          mode: row.mode || null,
-          qid: row.qid,
-          dupOf: canon !== row.qid ? canon : null,
-          topic: row.topic || q.topic || null,
+          sessionId: idOrNull(row.sid),
+          mode: idOrNull(row.mode),
+          qid: idOrNull(row.qid),
+          dupOf: canon !== row.qid ? idOrNull(canon) : null,
+          topic: idOrNull(row.topic) || idOrNull(q.topic),
           subtopic: q.subtopic || null,
           src: q.src || null,
           correct: !!row.correct,
@@ -150,7 +159,7 @@ window.PGRE = window.PGRE || {};
       if (!touched) return;
       var q = (typeof PGRE.questionById === 'function' ? PGRE.questionById(qid) : null) || {};
       out.today.push({
-        qid: qid,
+        qid: idOrNull(qid),
         topic: q.topic || null,
         added: localDay(mk.firstMissedAt) === date,
         misses: nonNegative(mk.misses),
@@ -194,9 +203,9 @@ window.PGRE = window.PGRE || {};
         return session && session.endedAt && localDay(session.endedAt) === date;
       })
       .map(function (session) {
-        return compact(session, [
+        return ids(compact(session, [
           'id', 'mode', 'topicId', 'startedAt', 'endedAt', 'answered', 'correct'
-        ]);
+        ]), ['id', 'mode', 'topicId']);
       });
 
     var exams = (Array.isArray(state.exams) ? state.exams : [])
@@ -204,9 +213,9 @@ window.PGRE = window.PGRE || {};
         return exam && exam.submittedAt && localDay(exam.submittedAt) === date;
       })
       .map(function (exam) {
-        var row = compact(exam, [
+        var row = ids(compact(exam, [
           'id', 'submittedAt', 'format', 'source', 'raw', 'total', 'scaledEst'
-        ]);
+        ]), ['id', 'format', 'source']);
         if (PGRE.examEngine && typeof PGRE.examEngine.scaleDisplay === 'function') {
           var shown = PGRE.examEngine.scaleDisplay(exam);
           if (shown && shown.scaled != null) row.scaledEst = shown.scaled;

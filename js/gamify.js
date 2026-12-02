@@ -14,8 +14,16 @@ PGRE.gamify = {
   levelThreshold: function (n) { return 50 * n * (n - 1); },
 
   levelInfo: function (xp) {
+    // The highest n with levelThreshold(n) <= xp, solved for n and corrected
+    // by one step for rounding. A loop once per level never ended for a huge
+    // xp (a synced state can carry any number) and froze Today.
     var n = 1;
-    while (this.levelThreshold(n + 1) <= xp) n++;
+    if (xp >= 100) {
+      n = Math.floor((1 + Math.sqrt(1 + xp / 12.5)) / 2);
+      if (!isFinite(n)) n = 1;
+      else if (this.levelThreshold(n) > xp) n--;
+      else if (this.levelThreshold(n + 1) <= xp) n++;
+    }
     var cur = this.levelThreshold(n);
     var next = this.levelThreshold(n + 1);
     var title = this.LEVEL_TITLES[Math.min(n - 1, this.LEVEL_TITLES.length - 1)];

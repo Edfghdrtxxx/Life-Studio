@@ -69,12 +69,13 @@ PGRE.views.history = (function () {
     // attempt rows are filled lazily on first open (renderSessions) so a long
     // history doesn't render + typeset every answer ever given up front
     return '<details class="hist-session" data-sid="' + ui.esc(sess.id) + '">' +
-      '<summary><span class="hist-sess-when">' + fmtWhen(sess.startedAt) + '</span>' +
+      // A session can come from another device: every value of it is text here.
+      '<summary><span class="hist-sess-when">' + ui.esc(fmtWhen(sess.startedAt)) + '</span>' +
         '<span class="hist-sess-name">' + ui.esc(MODE_LABEL[sess.mode] || sess.mode) +
           ' · ' + ui.esc(scope) + '</span>' +
-        '<span class="hist-sess-score">' + sess.correct + '/' + sess.answered +
-          (open ? ' of ' + sess.planned : '') + '</span>' +
-        '<span class="hist-sess-meta">' + dur + ' · +' + sess.xp + ' XP</span>' +
+        '<span class="hist-sess-score">' + ui.esc(sess.correct) + '/' + ui.esc(sess.answered) +
+          (open ? ' of ' + ui.esc(sess.planned) : '') + '</span>' +
+        '<span class="hist-sess-meta">' + ui.esc(dur) + ' · +' + ui.esc(sess.xp) + ' XP</span>' +
         review +
       '</summary><div class="hist-rows"></div></details>';
   }

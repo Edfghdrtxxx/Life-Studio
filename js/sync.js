@@ -389,8 +389,12 @@ PGRE.sync = (function () {
         // Anything else than a list must not be read as "nothing there".
         if (r.status !== 200 || !Array.isArray(r.data)) throw odd();
         r.data.forEach(function (ref) {
-          var m = /^refs\/heads\/v\/(\d{9})$/.exec(ref && ref.ref);
-          var sha = ref && ref.object && ref.object.sha;
+          // GitHub names each branch and its commit with text. Anything else is
+          // not its answer, and an object must never reach a regular expression:
+          // turning it into text can run into an error of the browser.
+          if (!M.isObj(ref) || typeof ref.ref !== 'string' || !M.isObj(ref.object) ||
+              typeof ref.object.sha !== 'string') throw odd();
+          var m = /^refs\/heads\/v\/(\d{9})$/.exec(ref.ref), sha = ref.object.sha;
           if (m && +m[1] > 0 && /^[0-9a-f]{40,64}$/.test(sha)) versions.push({ n: +m[1], sha: sha });
         });
         if (no === 1) etag = r.headers.get('ETag');
@@ -543,7 +547,9 @@ PGRE.sync = (function () {
     if (busy || !PGRE.route) return;
     if (!M.own(REPAINT, screenName()) && !(wholesale && screenName() !== 'settings')) return;
     var x = window.scrollX, y = window.scrollY;
-    PGRE.route();
+    // The data is saved already: a screen that cannot draw it must not turn
+    // the round into a failure and stop sync.
+    try { PGRE.route(); } catch (e) { console.warn('Sync: the screen could not be drawn again:', e && e.message); }
     window.scrollTo(x, y);
   }
 
@@ -964,9 +970,17 @@ PGRE.sync = (function () {
     return { owner: owner, repo: repo, token: token };
   }
 
+  /* Every answer to the user is one of the sentences above. An error of the
+     app itself (or of the browser) is logged for whoever looks into it, and
+     the user reads a plain sentence instead of its raw message. */
+  var APP_ERROR = 'Sync did not finish because of an error in the app. Your study data is safe on this device; ' +
+    'try again, or reload the page.';
   function tryJob(work) {
     return Promise.resolve().then(work).catch(function (e) {
-      throw e && e.sync ? sorry(e.message) : e;
+      if (e && e.user) throw e;
+      if (e && e.sync) throw sorry(e.message);
+      console.warn('Sync:', e && e.message);
+      throw sorry(APP_ERROR);
     });
   }
   /* Changes what this device is connected to, between two rounds. */
