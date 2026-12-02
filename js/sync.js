@@ -35,7 +35,7 @@ PGRE.sync = (function () {
 
   // Milliseconds. A test sets window.__LS_SYNC_TIMING before the scripts load.
   var T = { debounce: 20000, maxWait: 120000, minPush: 60000, hidePush: 10000,
-            poll: 60000, retry: 2000, timeout: 60000, lease: 30000, calm: 600000 };
+            poll: 60000, retry: 2000, timeout: 60000, lease: 30000, calm: 600000, update: 45000 };
   Object.keys(window.__LS_SYNC_TIMING || {}).forEach(function (k) { T[k] = window.__LS_SYNC_TIMING[k]; });
 
   var cfg;                     // undefined: not read yet; null: not connected
@@ -49,6 +49,7 @@ PGRE.sync = (function () {
   var listCache = null;        // { etag, versions }
   var pulled = null;           // the newest version read: { n, sha, env }
   var unreadable = null;       // the newest version, which does not open here: { n, sha, e }
+  var refused = null;          // the newest version, which opened but this build cannot use: { n, sha }
   var maxGen = 0;              // the highest generation of a version that opened here
   // 'decrypt': a version that does not open with the key of this device
   // (damaged, of another pairing, or sealed by a build that seals another way).
@@ -56,8 +57,9 @@ PGRE.sync = (function () {
   // and Settings offers this device's data everywhere.
   // 'unusable': a version this build cannot use (it opened, but what is in it
   // is refused; or the file is too large): perhaps written by a newer or an
-  // older build. Every round reads it again, sync looks by itself for a newer
-  // one, and nothing overwrites it from here.
+  // older build. Every round reads it again, and sync looks by itself for a
+  // newer one. Settings offers this device's data everywhere only where the
+  // offline layer found no newer build of Life Studio (newestBuild).
   var UNREADABLE = { decrypt: 1 };
   var LOOK = { decrypt: 1, unusable: 1 };
   var offer = null;            // not joined: what the hub holds (pulled, or { n: 0 })
@@ -499,7 +501,10 @@ PGRE.sync = (function () {
       if (version.n > last().seen) setLast({ seen: version.n });
       return pulled;
     }, function (e) {
-      if (!below && e && e.sync === 'stop' && M.own(UNREADABLE, e.code)) unreadable = { n: version.n, sha: version.sha, e: e };
+      if (!below && e && e.sync === 'stop') {
+        if (M.own(UNREADABLE, e.code)) unreadable = { n: version.n, sha: version.sha, e: e };
+        else if (e.code === 'unusable') refused = { n: version.n, sha: version.sha };
+      }
       throw e;
     });
   }
@@ -1051,7 +1056,7 @@ PGRE.sync = (function () {
 
   function forget() {
     sec = null;
-    pulled = offer = listCache = unreadable = null;
+    pulled = offer = listCache = unreadable = refused = null;
     maxGen = 0;
     stopped = null;
     problem = '';
@@ -1286,7 +1291,9 @@ PGRE.sync = (function () {
   }
 
   /* The newest version does not open here: damaged, of another pairing, or
-     sealed by a build that seals another way. The way out is the WIPE rule's
+     sealed by a build that seals another way. Or it opened, but this build
+     cannot use it: then only after the offline layer found no newer build
+     (newestBuild). The way out is the WIPE rule's
      "Use this device's data everywhere": a version above it with a new start
      (generation), so every other device keeps a safety copy of its own data
      first and then takes this one. A generation is never above the number of
@@ -1311,11 +1318,15 @@ PGRE.sync = (function () {
           if (newest.n < Math.max(num(s.seen), last().seen)) {
             throw wait('stale', 'GitHub showed an older version than this device already knows. Try again in a moment.');
           }
-          if (!unreadable || unreadable.n !== newest.n || unreadable.sha !== newest.sha) {
-            throw sorry('The newest synced version is another one now. Press Sync now first.');
-          }
-          return (s.pending ? settleBelow(s, versions) : Promise.resolve()).then(function () {
-            return catchUp(versions, newest);
+          var dead = [unreadable, refused].filter(function (u) {
+            return u && u.n === newest.n && u.sha === newest.sha;
+          })[0];
+          if (!dead) throw sorry('The newest synced version is another one now. Press Sync now first.');
+          return Promise.resolve(dead === refused ? newestBuild() : null).then(function () {
+            // A version below the newest one must not change what Settings says of the newest one.
+            return catchUp(versions, newest).catch(function (e) {
+              throw e && e.sync === 'stop' ? sorry(e.message) : e;
+            });
           }).then(function () {
             s = meta();
             unchanged(s);
@@ -1325,51 +1336,80 @@ PGRE.sync = (function () {
         });
       }).then(function () {
         stopped = null;
-        unreadable = null;
+        unreadable = refused = null;
         emit();
         return auto({ force: true });
       });
     });
   }
 
-  /* A push of this device whose answer is not in, while the newest version
-     does not open: the version of its number says whether it is in, as only
-     one push can make a number. Not there, or not opening either: it is not in
-     what this device takes in, and its data goes out with the new start. */
-  function settleBelow(s, versions) {
-    var p = s.pending, at = versions.filter(function (v) { return v.n === p.n; })[0];
-    return (at ? pull(at, true) : Promise.resolve(null)).catch(function (e) {
-      if (e && e.sync === 'stop' && M.own(UNREADABLE, e.code)) return null;
-      throw e;
-    }).then(function (got) {
-      unchanged(s);
-      if (got && M.own(got.env.lastOps, cfg.id) && got.env.lastOps[cfg.id] === p.op) accepted(s);
-      else dropped(s);
+  /* The way out over a version that opened but that this build cannot use
+     overwrites what may be the work of a newer build of Life Studio, on every
+     device. So only where the offline layer looked at the site just now, and
+     the look finished and found no newer build than the one this page runs
+     (PGRE.pwa.checkForUpdate answers 'none'). Without the layer (file://, a
+     plain development server) nothing here can tell. */
+  function newestBuild() {
+    var pwa = PGRE.pwa;
+    if (!pwa || !pwa.enabled || typeof pwa.checkForUpdate !== 'function') {
+      return Promise.reject(sorry('This copy of Life Studio cannot check by itself whether a newer version exists. ' +
+        'Update the files of this copy, then reload this page. Or do this on a device with the installed app, ' +
+        'which checks for updates first. Nothing was sent.'));
+    }
+    return Promise.race([
+      Promise.resolve().then(function () { return pwa.checkForUpdate(); }),
+      delay(T.update).then(function () { return 'unknown'; })
+    ]).catch(function () { return 'unknown'; }).then(function (r) {
+      if (r === 'ready') {
+        throw sorry('An update of Life Studio is waiting on this device. Update first: press "Update now". Nothing was sent.');
+      }
+      if (r !== 'none') {
+        throw sorry('This device could not check whether a newer version of Life Studio exists. Nothing was sent. ' +
+          'Try again in a moment.');
+      }
     });
   }
 
   /* The newest version above the agreement of this device and below `newest`
-     that opens here, taken in as a round takes in a version. One that does not
-     open is passed over for the one below it. Any other failure stops. */
+     that opens here and that this build can use, taken in as a round takes in
+     a version. One that does not open, or that cannot be used, is passed over
+     for the one below it. Any other failure stops.
+
+     A push of this device whose answer is not in: the versions read here say
+     whether it is in. Only one push can make a number, and each version names
+     the last push of every device that is part of it. So the push is in when
+     a version at or above its number that opens here names it, even if its
+     own version was pruned or does not open. None names it: it is not in what
+     this device takes in, and its data goes out with the new start. */
   function catchUp(versions, newest) {
-    var s = meta(), below = versions.filter(function (v) { return v.n > s.n && v.n < newest.n; }).reverse();
+    var s = meta(), p = s.pending, found = null, named = false;
+    var below = versions.filter(function (v) { return v.n > s.n && v.n < newest.n; }).reverse();
     function from(i) {
-      if (i >= below.length) return Promise.resolve();
-      return pull(below[i], true).then(function () {
-        return takeIn(below[i]).then(function (up) {
-          if (up) return;
-          throw sorry(adrift
-            ? 'This device and the synced data do not agree on what this device sent last. Choose above what this ' +
-              'device should do, then try again. Nothing was sent.'
-            : 'Another device started the data anew. This device takes that data when you leave the current page. ' +
-              'Then try again. Nothing was sent.');
-        });
+      if (i >= below.length || (found && (!p || named || below[i].n < p.n))) return Promise.resolve();
+      return pull(below[i], true).then(function (got) {
+        found = found || got;
+        if (p && got.n >= p.n && M.own(got.env.lastOps, cfg.id) && got.env.lastOps[cfg.id] === p.op) named = true;
+        return from(i + 1);
       }, function (e) {
-        if (e && e.sync === 'stop' && M.own(UNREADABLE, e.code)) return from(i + 1);
+        if (e && e.sync === 'stop' && M.own(LOOK, e.code)) return from(i + 1);
         throw e;
       });
     }
-    return from(0);
+    return from(0).then(function () {
+      if (p) {
+        unchanged(s);
+        if (named) accepted(s); else dropped(s);
+      }
+      if (!found) return;
+      return takeIn(found).then(function (up) {
+        if (up) return;
+        throw sorry(adrift
+          ? 'This device and the synced data do not agree on what this device sent last. Choose above what this ' +
+            'device should do, then try again. Nothing was sent.'
+          : 'Another device started the data anew. This device takes that data when you leave the current page. ' +
+            'Then try again. Nothing was sent.');
+      });
+    });
   }
 
   function sendEverywhere(versions, got, s, i) {
@@ -1433,11 +1473,15 @@ PGRE.sync = (function () {
     }
     if (stopped && stopped.look) {
       // Does not open with the key: the way out, on a device that syncs.
-      // Opened, but this build cannot use it: only an update helps.
+      // Opened, but this build cannot use it: an update may help. The way out
+      // only where the offline layer can look for a newer build (newestBuild).
       if (M.own(UNREADABLE, stopped.code)) {
         out.unreadable = true;
         out.canRescue = joined(s);
-      } else out.unusable = true;
+      } else {
+        out.unusable = true;
+        out.canRescue = joined(s) && !!refused && !!(PGRE.pwa && PGRE.pwa.enabled);
+      }
       out.line = stopped.text + ' Sync looks again by itself for a newer version.';
     } else if (stopped) out.line = 'Sync stands still. ' + stopped.text;
     // A short outage is normal and passes by itself: no reason is shown yet.

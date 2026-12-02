@@ -2420,11 +2420,15 @@ test('the way out is refused on a paused device, and Settings does not offer it 
 });
 
 /* The offline layer of the phone app, as a stand-in: an update waits or not,
-   and whether its answer came. pwa.js, loaded later, cannot replace it. */
-var PWA_DOUBLE = '(function () { window.PGRE = window.PGRE || {}; window.__pwaReady = true; window.__pwaHold = false; window.__applied = 0;' +
+   and whether its answer came. The look at the site (checkForUpdate) also
+   finds a newer build that is not downloaded yet (__pwaFound), which info()
+   does not know of. pwa.js, loaded later, cannot replace it. */
+var PWA_DOUBLE = '(function () { window.PGRE = window.PGRE || {}; window.__pwaReady = true; window.__pwaHold = false; window.__applied = 0; window.__checks = 0;' +
   ' var fake = { enabled: true, installedApp: true,' +
   ' info: function () { if (window.__pwaHold) return new Promise(function () {}); if (window.__pwaFail) return Promise.reject(new Error("no answer"));' +
   ' return Promise.resolve({ pack: null, lost: false, app: null, kept: "unknown", barred: false, updateReady: !!window.__pwaReady }); },' +
+  ' checkForUpdate: function () { window.__checks++; if (window.__pwaHold) return new Promise(function () {}); if (window.__pwaFail) return Promise.reject(new Error("no answer"));' +
+  ' return Promise.resolve(window.__pwaReady || window.__pwaFound ? "ready" : "none"); },' +
   ' applyUpdate: function () { window.__applied++; return Promise.resolve(); } };' +
   ' Object.defineProperty(window.PGRE, "pwa", { get: function () { return fake; }, set: function () {}, configurable: true }); })();';
 
@@ -2538,6 +2542,216 @@ test('a version that opens but that this version of Life Studio cannot use: no w
   eq('it is not read again', reads(damaged), seen);
   eq('the way out is offered for it', (await P.a.status()).canRescue, true);
   await P.close();
+});
+
+var RESCUE_BUTTON = '!!document.querySelector(\'[data-sync="rescue"]\')', UPDATE_BUTTON = '!!document.querySelector(\'[data-sync="update"]\')';
+var TRY_RESCUE = 'PGRE.sync.rescue().then(function () { return "ok"; }, function (e) { return e.message; })';
+/* Settings drawn anew: it asks the offline layer again. */
+async function settingsAgain(tab) {
+  await tab.go('#/');
+  await tab.go('#/settings');
+}
+
+/* info() of the offline layer knows only an update that is downloaded
+   already. The look at the site finds one that is not. */
+test('an update check that finds a newer build not downloaded yet: "Update now", and no way out', async function () {
+  var P = await pair({ init2: PWA_DOUBLE + 'window.__pwaReady = false; window.__pwaFound = true;' });
+  P.hub.putVersion(2, noise(9));
+  var r = await P.b.sync();
+  check('device 2 stops at the version it cannot open', /could not be opened/.test(r), r);
+  eq('the layer knows of no downloaded update', await P.b.ev('PGRE.pwa.info().then(function (i) { return i.updateReady; })'), false);
+  await P.b.go('#/settings');
+  await P.b.until(UPDATE_BUTTON, 'the update in Settings');
+  var words = await P.b.text('#sync-card');
+  check('it says that an update waits', /update of Life Studio is waiting/.test(words), words);
+  check('no way out', !(await P.b.ev(RESCUE_BUTTON)), words);
+  check('Settings asked the site', (await P.b.ev('window.__checks')) >= 1);
+  await P.b.click('[data-sync="update"]');
+  eq('the button starts the update', await P.b.ev('window.__applied'), 1);
+  await P.close();
+});
+
+/* A version that opened but that this build refuses may come from a newer
+   build. The way out overwrites it for every device, so only after the
+   offline layer looked at the site and found no newer build. */
+test('an unusable newest version: the way out only after an update check that found no newer build', async function () {
+  var P = await pair({ init2: PWA_DOUBLE, timing: { update: 500 } });
+  var good = await openVersion(P.hub, P.code, 1), newer = JSON.parse(JSON.stringify(good));
+  newer.n = 2;
+  newer.state.attempts[3].correct = 'a newer kind of answer';
+  P.hub.putVersion(2, await forge(P.code, 2, JSON.stringify(newer)));
+  var r = await P.b.sync();
+  check('device 2 cannot use it', /cannot use what is in it/.test(r), r);
+  r = await P.a.sync();
+  check('device 1 cannot use it either', /cannot use what is in it/.test(r), r);
+  var writes = P.hub.writes();
+
+  // Device 1 (file://) has no offline layer: nothing there can tell whether a newer build exists.
+  var st = await P.a.status();
+  check('device 1: no way out without the offline layer', st.unusable === true && !st.canRescue, st);
+  await P.a.go('#/settings');
+  await P.a.until('/cannot use what is in it/.test(document.querySelector("#sync-card").textContent)', 'the explanation on device 1');
+  var words = await P.a.text('#sync-card');
+  check('device 1: Settings offers no way out', !(await P.a.ev(RESCUE_BUTTON)), words);
+  check('device 1: this copy cannot check by itself; update it and reload; the way out is on a device with the installed app',
+    /cannot check by itself/.test(words) && /reload this page/.test(words) && /installed app/.test(words) &&
+    /checks for updates first/.test(words), words);
+  r = await P.a.ev(TRY_RESCUE);
+  check('device 1: the way out is refused in plain words', /cannot check by itself/.test(r), r);
+
+  // Device 2 runs the offline layer. An update waits there: no way out.
+  await P.b.go('#/settings');
+  await P.b.until(UPDATE_BUTTON, 'device 2: the update in Settings');
+  words = await P.b.text('#sync-card');
+  check('device 2: no way out while an update waits', !(await P.b.ev(RESCUE_BUTTON)), words);
+  r = await P.b.ev(TRY_RESCUE);
+  check('device 2: the way out is refused while an update waits', /update of Life Studio is waiting/.test(r), r);
+  // The look finds a newer build that was not downloaded before.
+  await P.b.ev('window.__pwaReady = false; window.__pwaFound = true; 1');
+  await settingsAgain(P.b);
+  await P.b.until(UPDATE_BUTTON, 'device 2: the update found by the look');
+  check('device 2: no way out after the look found a newer build', !(await P.b.ev(RESCUE_BUTTON)));
+  r = await P.b.ev(TRY_RESCUE);
+  check('device 2: the way out is refused after the look found a newer build', /update of Life Studio is waiting/.test(r), r);
+  // The look fails.
+  await P.b.ev('window.__pwaFound = false; window.__pwaFail = true; 1');
+  await settingsAgain(P.b);
+  await P.b.until('/could not check whether an update/.test(document.querySelector("#sync-card").textContent)', 'device 2: the failed look');
+  check('device 2: no way out after a failed look', !(await P.b.ev(RESCUE_BUTTON)));
+  r = await P.b.ev(TRY_RESCUE);
+  check('device 2: the way out is refused after a failed look', /could not check/.test(r), r);
+  // The look does not answer.
+  await P.b.ev('window.__pwaFail = false; window.__pwaHold = true; 1');
+  await settingsAgain(P.b);
+  await P.b.until('/Checking whether an update/.test(document.querySelector("#sync-card").textContent)', 'device 2: the look under way');
+  check('device 2: no way out before the answer', !(await P.b.ev(RESCUE_BUTTON)));
+  r = await P.b.ev(TRY_RESCUE);
+  check('device 2: the way out is refused without an answer', /could not check/.test(r), r);
+  eq('nothing was sent', P.hub.writes(), writes);
+
+  // The look finished and found no newer build: the way out.
+  await P.b.ev('window.__pwaHold = false; 1');
+  await settingsAgain(P.b);
+  await P.b.until(RESCUE_BUTTON, 'device 2: the way out');
+  words = await P.b.text('#sync-card');
+  check('device 2: it says that no update waits', /No update of Life Studio is waiting/.test(words), words);
+  var checks = await P.b.ev('window.__checks');
+  await P.b.click('[data-sync="rescue"]');
+  await P.b.until('PGRE.sync.status().mode === "on" && PGRE.sync.status().error === "" && PGRE.sync.status().working === ""', 'device 2 to send its data');
+  check('the way out looked at the site once more', (await P.b.ev('window.__checks')) > checks);
+  var asked = P.B.dialogs.slice(-1)[0] || '';
+  check('the confirmation says what is overwritten, and for how long the old version stays',
+    /synced data on GitHub/.test(asked) && /replaces its data/.test(asked) && /safety copy/.test(asked) &&
+    /30 newer versions/.test(asked) && /deleted/.test(asked), P.B.dialogs);
+  var top = P.hub.versions().slice(-1)[0], env = await openVersion(P.hub, P.code, top);
+  eq('a new version above the one that cannot be used', top, 3);
+  check('made by the way out, as a new start', env.rescue === true && env.gen > 2, [env.rescue, env.gen]);
+  var want = numbers(await P.b.live());
+  eq('it holds the data of device 2', numbers(env.state), want);
+  // Device 1 takes it over, after a safety copy of its own data.
+  await P.a.go('#/');
+  eq('device 1 syncs', await P.a.sync(), 'ok');
+  await P.a.until('PGRE.store.state._sync && PGRE.store.state._sync.gen === ' + env.gen, 'device 1 to take the new start');
+  var copies = await P.a.copies();
+  check('device 1 kept a safety copy first', copies.length >= 1 && /replaced/.test(copies[0].why), copies);
+  eq('after the way out', numbers(await settled(P, 'after the way out')), want);
+  await P.close();
+});
+
+test('the way out passes over a lower version that this version of Life Studio cannot use', async function () {
+  var P = await pair();
+  var from = numbers(await P.a.live());
+  await P.a.ev(ACT.answer('q0', true));
+  await P.a.ev(ACT.study(301));
+  await P.a.ev(ACT.note('q40', 'sent by device 1'));
+  await ok(P.a);
+  eq('device 1 sent version 2', P.hub.versions(), [1, 2]);
+  await P.b.ev(ACT.answer('q1', true));
+  await P.b.ev(ACT.study(47));
+  var want = sum(from, numbers(await P.a.live()), numbers(await P.b.live()));
+  // Version 3 opens, but this version of Life Studio cannot use it. Version 4 does not open.
+  var odd = await openVersion(P.hub, P.code, 2);
+  odd.n = 3;
+  odd.state.attempts[3].correct = 'a newer kind of answer';
+  P.hub.putVersion(3, await forge(P.code, 3, JSON.stringify(odd)));
+  P.hub.putVersion(4, noise(9));
+  var r = await P.b.sync();
+  check('device 2 stops at the newest version, which it cannot open', /could not be opened/.test(r), r);
+  // What Settings is told of the stop, at every change until the way out is done.
+  await P.b.ev('window.__said = []; PGRE.sync.onChange(function () { var s = PGRE.sync.status();' +
+    ' window.__said.push((s.error || "-") + (s.unusable ? " unusable" : "") + (s.canRescue ? " way out" : "")); }); 1');
+  await wayOut(P.b, 'device 2 to send its data');
+  var said = await P.b.ev('window.__said');
+  check('Settings described the newest version until the way out was done',
+    said.length > 0 && said.every(function (x) { return x === 'decrypt way out' || x === '-'; }), said);
+  var top = P.hub.versions().slice(-1)[0], env = await openVersion(P.hub, P.code, top);
+  eq('the new start is above the version that does not open', top, 5);
+  eq('it counts the work of both devices, each once', numbers(env.state), want);
+  check('it has the note of device 1', !!env.state.notes.q40, Object.keys(env.state.notes));
+  eq('device 1 syncs', await P.a.sync(), 'ok');
+  await P.a.until('PGRE.store.state._sync && PGRE.store.state._sync.gen === ' + env.gen, 'device 1 to take the new start');
+  eq('after the way out', numbers(await settled(P, 'after the way out')), want);
+  await P.close();
+});
+
+/* The push of device 2 lost its answer. Device 1 took it in and sent a
+   version above it, which names it. Then the version of the push itself was
+   pruned or does not open, and the newest one does not open either. */
+async function lostPushNamedAbove(variants) {
+  for (var variant of variants) {
+    var tag = variant.join(', ');
+    var P = await pair();
+    if (variant[0] === 'pushed before') {
+      await P.b.ev(ACT.answer('q8', true));
+      await ok(P.b);
+      await ok(P.a);
+    }
+    var from = numbers(await P.a.live());
+    eq(tag + ': both devices start alike', numbers(await P.b.live()), from);
+    await P.b.ev(ACT.answer('q1', true));
+    await P.b.ev(ACT.answer('q50', false));
+    await P.b.ev(ACT.study(47));
+    P.hub.fault({ method: 'POST', path: /git\/refs$/, dropAfter: true });
+    var open = 'JSON.parse(localStorage.getItem("pgre-state-v1"))._sync.pending ? "open" : "settled"';
+    var r = JSON.parse(await P.b.ev('PGRE.sync.syncNow().then(function () { return "{}"; }, function () {' +
+      ' var s = JSON.parse(localStorage.getItem("pgre-state-v1"))._sync; return JSON.stringify({ open: !!s.pending, op: s.pending && s.pending.op, dev: s.dev }); })'));
+    await P.b.kill();   // the app is put away before it looks again
+    eq(tag + ': the push of device 2 is left open', r.open, true);
+    var pushed = P.hub.versions().slice(-1)[0];
+    eq(tag + ': device 1 syncs', await P.a.sync(), 'ok');
+    await P.a.ev(ACT.answer('q0', true));
+    await P.a.ev(ACT.study(301));
+    await ok(P.a);
+    var above = P.hub.versions().slice(-1)[0], want = numbers(await P.a.live());
+    eq(tag + ': device 1 sent the version above the push', above, pushed + 1);
+    eq(tag + ': device 1 holds the answers of both', want.attempts, from.attempts + 3);
+    eq(tag + ': the version above names the push', (await openVersion(P.hub, P.code, above)).lastOps[r.dev], r.op);
+    if (variant[1] === 'pruned') P.hub.removeVersion(pushed); else P.hub.putVersion(pushed, noise(5));
+    var dead = above + 1;
+    P.hub.putVersion(dead, noise(9));
+    await P.b.load('#/');
+    await P.b.until('PGRE.sync.status().error === "decrypt"', tag + ': device 2 to stop at the version it cannot open');
+    eq(tag + ': the push of device 2 is still open', await P.b.ev(open), 'open');
+    await wayOut(P.b, tag + ': device 2 to send its data');
+    eq(tag + ': device 2 stays joined', (await P.b.status()).mode, 'on');
+    var top = P.hub.versions().slice(-1)[0], env = await openVersion(P.hub, P.code, top);
+    eq(tag + ': the new start is above the version that does not open', top, dead + 1);
+    eq(tag + ': it counts every number once', numbers(env.state), want);
+    eq(tag + ': device 2 holds every number once', numbers(await P.b.live()), want);
+    eq(tag + ': nothing is left open', await P.b.ev(open), 'settled');
+    eq(tag + ': device 1 syncs', await P.a.sync(), 'ok');
+    await P.a.until('PGRE.store.state._sync && PGRE.store.state._sync.gen === ' + env.gen, tag + ': device 1 to take the new start');
+    eq(tag + ': after the way out', numbers(await settled(P, tag + ': after the way out')), want);
+    await P.close();
+  }
+}
+/* (1) Device 2 pushed before: its last push known to the synced data is an older one. */
+test('the way out after a lost push: a newer version that names the push counts', async function () {
+  await lostPushNamedAbove([['pushed before', 'does not open'], ['pushed before', 'pruned']]);
+});
+/* (2) The first push of device 2: its counters were never agreed on. */
+test('the way out after a lost first push: a newer version that names it counts, each number once', async function () {
+  await lostPushNamedAbove([['a first push', 'does not open'], ['a first push', 'pruned']]);
 });
 
 /* ——— Run ——— */
