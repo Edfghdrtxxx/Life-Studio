@@ -1645,7 +1645,8 @@ test('a malicious state is refused and changes nothing', async function () {
   for (var name of Object.keys(cases)) {
     P.hub.putVersion(2, await forge(P.code, 2, cases[name]));
     var r = await P.a.sync();
-    check(name + ': refused', /^error: .*(not a study state|could not be opened)/.test(r), r);
+    check(name + ': refused', (name === 'other format'   // another envelope layout counts as a newer format
+      ? /^error: A newer version of Life Studio wrote the synced data/ : /^error: .*(not a study state|could not be opened)/).test(r), r);
     eq(name + ': nothing changed', canon(await P.a.disk()), before);
     check(name + ': no pollution', await P.a.ev('({}).polluted === undefined'));
     P.hub.removeVersion(2);
@@ -2505,10 +2506,12 @@ test('a version that opens but that this version of Life Studio cannot use: no w
   for (var t of tries) {
     P.hub.putVersion(2, t[1]);
     var r = await P.a.sync();
-    check(t[0] + ': it opened, but this version cannot use it', /opened with the key of this device/.test(r) &&
-      /cannot use what is in it/.test(r) && /updating Life Studio on this device and on your other devices may help/.test(r), r);
+    check(t[0] + ': it opened, but this version cannot use it', t === tries[0]
+      // a newer format stops before the checks: the reason is in the test of the format
+      ? /newer version of Life Studio wrote the synced data/.test(r) && /takes nothing in and sends nothing/.test(r)
+      : /opened with the key of this device/.test(r) && /cannot use what is in it/.test(r) &&
+        /updating Life Studio on this device and on your other devices may help/.test(r), r);
     check(t[0] + ': not called damaged', !/could not be opened|damaged/.test(r), r);
-    if (t === tries[0]) check('the reason names the record', /attempts, row 3, field correct/.test(r), r);
     var st = await P.a.status();
     eq(t[0] + ': its own code', st.error, 'unusable');
     check(t[0] + ': no way out', !st.canRescue && !st.unreadable, st);
@@ -2683,7 +2686,8 @@ test('an unusable newest version that names its format: no way out over a newer 
   await unusableAt(2, mine + 1);
   for (var d of devices) {
     var r = await d[1].sync();
-    check(d[0] + ': it cannot use the version', /cannot use what is in it/.test(r), r);
+    check(d[0] + ': it takes nothing in from the version', /newer version of Life Studio wrote the synced data/.test(r) &&
+      /takes nothing in and sends nothing/.test(r), r);
   }
   var writes = P.hub.writes();
   for (d of devices) {
@@ -2700,6 +2704,13 @@ test('an unusable newest version that names its format: no way out over a newer 
     check(d[0] + ': the way out is refused in plain words', /newer version of Life Studio/.test(r) && /Nothing was sent/.test(r), r);
   }
   eq('nothing was sent', P.hub.writes(), writes);
+  // A version that this build can use ends the stop. (A newer format below the
+  // newest version stops the way out: see its own test.)
+  var fine = JSON.parse(JSON.stringify(good));
+  fine.n = 3;
+  P.hub.putVersion(3, await forge(P.code, 3, JSON.stringify(fine)));
+  for (d of devices) eq(d[0] + ': a version it can use ends the stop', await d[1].sync(), 'ok');
+  eq('nothing was sent', P.hub.writes(), writes);
 
   // No format (a build before the field), then this format. The look at the site does not answer.
   await P.b.ev('window.__pwaHold = true; 1');
@@ -2709,6 +2720,7 @@ test('an unusable newest version that names its format: no way out over a newer 
     for (d of devices) {
       r = await d[1].sync();
       check(t[0] + ', ' + d[0] + ': it cannot use the version', /cannot use what is in it/.test(r), r);
+      check(t[0] + ', ' + d[0] + ': the reason names the record', /attempts, row 3, field correct/.test(r), r);
       st = await d[1].status();
       check(t[0] + ', ' + d[0] + ': the way out, without an update check', st.unusable === true && !st.newer && st.canRescue === true, st);
       await settingsAgain(d[1]);
