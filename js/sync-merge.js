@@ -950,6 +950,17 @@ PGRE.syncMerge = (function () {
 
   /* ——— Is this a study state? Returns null, or what is wrong with it ——— */
 
+  /* The data format of this build, written into every version it sends
+     (js/sync.js). Raise it by one in the same change whenever what this build
+     accepts or writes changes so that an older build could refuse it: validate
+     below, the types of store.defaults() it reads, or checkEnvelope in
+     js/sync.js. An older build then offers no way out over such a version,
+     which would overwrite the newer build's work on every device.
+     node tools/test-sync-format.js fails until the number is raised. A change
+     to how a version is sealed or packed, or to a size cap, is not protected
+     by this number: an older build cannot read the envelope. */
+  var FORMAT = 1;
+
   function scan(root) {
     var stack = [[root, 0]], nodes = 0;
     while (stack.length) {
@@ -1201,6 +1212,7 @@ PGRE.syncMerge = (function () {
     pickSync: pickSync,
     replace: replace,
     applyInPlace: applyInPlace,
+    FORMAT: FORMAT,
     validate: validate,
     check: check
   };

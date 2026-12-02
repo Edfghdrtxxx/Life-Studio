@@ -255,22 +255,37 @@ PGRE.views.settings = (function () {
   }
 
   /* The newest synced version does not open here (st.unreadable), or it
-     opened but this build cannot use it (st.unusable). With the offline layer
-     (https, the installed app) a reload keeps the present version: only
-     "Update now" starts a waiting one. So an update comes first, and the way
-     out only once the layer looked at the site, and the look finished and
-     found no newer build (`ready` false; null: no answer yet; 'failed': the
-     look failed or did not answer). On file:// a reload loads the newer files,
-     but nothing there can tell whether a newer build exists: no way out over
-     a version that opened, which may come from a newer build. */
+     opened but this build cannot use it (st.unusable). One that names a newer
+     data format (st.newer) was written by a newer build: no way out, only an
+     update. With the offline layer (https, the installed app) a reload keeps
+     the present version: only "Update now" starts a waiting one. So an update
+     comes first. Where the writer cannot be read (st.unreadable, or no
+     envelope: st.checkFirst), the way out also waits until the layer looked at
+     the site, and the look finished and found no newer build (`ready` false;
+     null: no answer yet; 'failed': the look failed or did not answer). On
+     file:// a reload loads the newer files, but nothing there can tell whether
+     a newer build exists: no way out over content that is no envelope. */
   function syncStuckHTML(st, ready) {
-    var layer = !!(PGRE.pwa && PGRE.pwa.enabled);
+    var layer = !!(PGRE.pwa && PGRE.pwa.enabled), look = !!(st.unreadable || st.checkFirst);
+    if (st.newer) {
+      return '<p class="meta">The newest synced version was written by a newer version of Life Studio. This version ' +
+          'cannot use what is in it.</p>' +
+        (layer && ready === true
+          ? '<p class="meta">An update of Life Studio is waiting on this device. Update first. Sync then looks again.</p>' +
+            '<div class="btn-row">' + syncButton('update', 'Update now', 'btn-primary') + '</div>'
+          : '<p class="meta">Update Life Studio on this device' + (layer
+            ? '. When the update has arrived, &ldquo;Update now&rdquo; appears here.'
+            : ': update the files of this copy, then reload this page.') + ' Sync then looks again.</p>') +
+        '<p class="meta">This device offers no way out here: it would replace that work on every device. Until then ' +
+          'this device sends nothing, so the work of the newer version on your other devices is not overwritten. ' +
+          'Your progress stays on this device.</p>';
+    }
     var html = st.unreadable
       ? '<p class="meta">The newest synced version cannot be opened here. It may be damaged. Or another device may ' +
           'have written it with a newer or an older version of Life Studio.</p>'
       : '<p class="meta">The newest synced version opened here, but this version of Life Studio cannot use what is in it. ' +
           'Another device may have written it with a newer or an older version of Life Studio.</p>';
-    if (!layer && st.unusable) {
+    if (!layer && st.unusable && look) {
       return html + '<p class="meta">This copy of Life Studio cannot check by itself whether a newer version exists. ' +
           'If another device has a newer version, update the files of this copy, then reload this page. Sync then looks again.</p>' +
         '<p class="meta">The version may also come from a device with an older version of Life Studio. ' +
@@ -294,7 +309,7 @@ PGRE.views.settings = (function () {
     }
     html += '<p class="meta">The version may also come from a device with an older version of Life Studio. ' +
       'Updating Life Studio on your other devices can help too.</p>';
-    if (layer && ready !== false) return html;
+    if (layer && (look ? ready !== false : ready === true)) return html;
     if (st.canRescue) {
       return html + '<p class="meta">If that does not help, use this device&rsquo;s data everywhere. This device first ' +
           'takes in the newest synced version it can use. Then its data becomes the synced data, and each other ' +
@@ -383,7 +398,7 @@ PGRE.views.settings = (function () {
       if (!st.unreadable && !st.unusable) ready = null;
       else if (PGRE.pwa && PGRE.pwa.enabled) askUpdate();
       var key = JSON.stringify([st.supported, st.connected, st.mode, st.canShow, st.emptyHere, st.here, st.there,
-        !!st.unreadable, !!st.canRescue, !!st.unusable, ready]);
+        !!st.unreadable, !!st.canRescue, !!st.unusable, !!st.newer, !!st.checkFirst, ready]);
       if (key !== drawn) {
         drawn = key;
         body.innerHTML = syncBodyHTML(st, ready);

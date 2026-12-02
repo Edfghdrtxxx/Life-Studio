@@ -2494,6 +2494,7 @@ test('a version that opens but that this version of Life Studio cannot use: no w
   }
   var newer = JSON.parse(JSON.stringify(good));
   newer.n = 2;
+  newer.format = good.format + 1;   // a newer build wrote it: no way out (see the test of the format)
   newer.state.attempts[3].correct = 'a newer kind of answer';
   var tries = [['a field of a type this version refuses', await forge(P.code, 2, JSON.stringify(newer))],
     ['content that is not packed', await sealRaw(P.code, 2, Buffer.from('not packed at all'))],
@@ -2574,12 +2575,10 @@ test('an update check that finds a newer build not downloaded yet: "Update now",
 /* A version that opened but that this build refuses may come from a newer
    build. The way out overwrites it for every device, so only after the
    offline layer looked at the site and found no newer build. */
-test('an unusable newest version: the way out only after an update check that found no newer build', async function () {
+/* Content that opens but is no envelope names no writer: only the site can tell whether a newer build wrote it. */
+test('an unusable newest version that names no writer: the way out only after an update check that found no newer build', async function () {
   var P = await pair({ init2: PWA_DOUBLE, timing: { update: 500 } });
-  var good = await openVersion(P.hub, P.code, 1), newer = JSON.parse(JSON.stringify(good));
-  newer.n = 2;
-  newer.state.attempts[3].correct = 'a newer kind of answer';
-  P.hub.putVersion(2, await forge(P.code, 2, JSON.stringify(newer)));
+  P.hub.putVersion(2, await forge(P.code, 2, '{"v":1,'));
   var r = await P.b.sync();
   check('device 2 cannot use it', /cannot use what is in it/.test(r), r);
   r = await P.a.sync();
@@ -2654,6 +2653,76 @@ test('an unusable newest version: the way out only after an update check that fo
   await P.a.until('PGRE.store.state._sync && PGRE.store.state._sync.gen === ' + env.gen, 'device 1 to take the new start');
   var copies = await P.a.copies();
   check('device 1 kept a safety copy first', copies.length >= 1 && /replaced/.test(copies[0].why), copies);
+  eq('after the way out', numbers(await settled(P, 'after the way out')), want);
+  await P.close();
+});
+
+/* Every version names the data format of the build that wrote it (FORMAT in
+   js/sync-merge.js). Over a version that opens and names a newer format, a
+   newer build wrote it: no way out, on any device, whatever the site says.
+   Over one that names this format, an older one or none, this build is not
+   older than its writer: the way out needs no update check, on file:// too. */
+test('an unusable newest version that names its format: no way out over a newer one, no update check for the others', async function () {
+  var P = await pair({ init2: PWA_DOUBLE, timing: { update: 500 } });
+  var good = await openVersion(P.hub, P.code, 1);
+  var mine = await P.a.ev('PGRE.syncMerge.FORMAT');
+  eq('a version names the format of its writer', typeof mine === 'number' && good.format, mine);
+  if (typeof mine !== 'number') mine = 1;
+  async function unusableAt(n, format) {
+    var v = JSON.parse(JSON.stringify(good));
+    v.n = n;
+    if (format === undefined) delete v.format; else v.format = format;
+    v.state.attempts[3].correct = 'a newer kind of answer';
+    P.hub.putVersion(n, await forge(P.code, n, JSON.stringify(v)));
+  }
+  var devices = [['device 1 (file://)', P.a], ['device 2 (offline layer)', P.b]];
+  // A newer build wrote version 2. The look at the site finds no newer build.
+  await P.b.ev('window.__pwaReady = false; 1');
+  await unusableAt(2, mine + 1);
+  for (var d of devices) {
+    var r = await d[1].sync();
+    check(d[0] + ': it cannot use the version', /cannot use what is in it/.test(r), r);
+  }
+  var writes = P.hub.writes();
+  for (d of devices) {
+    var st = await d[1].status();
+    check(d[0] + ': no way out over a newer format', st.unusable === true && st.newer === true && !st.canRescue, st);
+    await d[1].go('#/settings');
+    await d[1].until('/cannot use/.test(document.querySelector("#sync-card").textContent)', d[0] + ': the explanation');
+    await sleep(300);
+    var words = await d[1].text('#sync-card');
+    check(d[0] + ': Settings offers no way out', !(await d[1].ev(RESCUE_BUTTON)), words);
+    check(d[0] + ': it says that a newer version wrote it, and that its work is not overwritten',
+      /written by a newer version of Life Studio/.test(words) && /not overwritten/.test(words), words);
+    r = await d[1].ev(TRY_RESCUE);
+    check(d[0] + ': the way out is refused in plain words', /newer version of Life Studio/.test(r) && /Nothing was sent/.test(r), r);
+  }
+  eq('nothing was sent', P.hub.writes(), writes);
+
+  // No format (a build before the field), then this format. The look at the site does not answer.
+  await P.b.ev('window.__pwaHold = true; 1');
+  for (var t of [['no format', undefined], ['this format', mine]]) {
+    var n = P.hub.versions().slice(-1)[0] + 1;
+    await unusableAt(n, t[1]);
+    for (d of devices) {
+      r = await d[1].sync();
+      check(t[0] + ', ' + d[0] + ': it cannot use the version', /cannot use what is in it/.test(r), r);
+      st = await d[1].status();
+      check(t[0] + ', ' + d[0] + ': the way out, without an update check', st.unusable === true && !st.newer && st.canRescue === true, st);
+      await settingsAgain(d[1]);
+      await d[1].until(RESCUE_BUTTON, t[0] + ', ' + d[0] + ': the way out in Settings');
+    }
+  }
+  eq('nothing was sent before the way out', P.hub.writes(), writes);
+  var dead = P.hub.versions().slice(-1)[0];
+  await wayOut(P.b, 'device 2 to send its data while the look does not answer');
+  var top = P.hub.versions().slice(-1)[0], env = await openVersion(P.hub, P.code, top);
+  eq('a new start above the version that cannot be used', top, dead + 1);
+  check('made by the way out, and it names this format', env.rescue === true && env.format === mine, [env.rescue, env.format]);
+  var want = numbers(await P.b.live());
+  eq('it holds the data of device 2', numbers(env.state), want);
+  eq('device 1 syncs', await P.a.sync(), 'ok');
+  await P.a.until('PGRE.store.state._sync && PGRE.store.state._sync.gen === ' + env.gen, 'device 1 to take the new start');
   eq('after the way out', numbers(await settled(P, 'after the way out')), want);
   await P.close();
 });
