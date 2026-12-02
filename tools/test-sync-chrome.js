@@ -402,8 +402,14 @@ async function openVersion(hub, code, n) {
   return JSON.parse(zlib.gunzipSync(Buffer.from(plain)).toString());
 }
 async function forge(code, n, text) {
+  return sealRaw(code, n, zlib.gzipSync(text));
+}
+/* Any bytes, sealed with the key of the pairing: unpacked or not. `binding`
+   stands for a build that binds the version number another way. */
+async function sealRaw(code, n, bytes, binding) {
   var iv = webcrypto.getRandomValues(new Uint8Array(12));
-  var ct = await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv: iv, additionalData: aad(n) }, await keyOf(code), zlib.gzipSync(text));
+  var ct = await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv: iv, additionalData: binding ? Buffer.from(binding) : aad(n) },
+    await keyOf(code), bytes);
   return Buffer.concat([Buffer.from(iv), Buffer.from(ct)]);
 }
 
@@ -2197,18 +2203,16 @@ test('an unreadable newest version: "Use this device\'s data everywhere" is the 
   var P = await pair({ timing: { poll: 400 } });
   await P.b.ev(ACT.note('q30', 'only on device 2, not sent yet'));
   var good = await openVersion(P.hub, P.code, 1);
-  // Written by a newer build of the app: a field of a type this build refuses.
+  // Sealed by a build that binds the version number another way: it does not open here.
   var newer = JSON.parse(JSON.stringify(good));
   newer.n = 2;
-  newer.state.attempts[3].correct = 'a newer kind of answer';
-  P.hub.putVersion(2, await forge(P.code, 2, JSON.stringify(newer)));
-  await P.a.until('PGRE.sync.status().error === "invalid"', 'device 1 to stop at the version it cannot read');
-  await P.b.until('PGRE.sync.status().error === "invalid"', 'device 2 to stop too');
-  check('the reason names the record', /attempts, row 3, field correct/.test((await P.b.status()).line), (await P.b.status()).line);
+  P.hub.putVersion(2, await sealRaw(P.code, 2, zlib.gzipSync(JSON.stringify(newer)), 'life-studio-sync:v2:2'));
+  await P.a.until('PGRE.sync.status().error === "decrypt"', 'device 1 to stop at the version it cannot read');
+  await P.b.until('PGRE.sync.status().error === "decrypt"', 'device 2 to stop too');
   await P.a.go('#/settings');
   await P.a.until('!!document.querySelector(\'[data-sync="rescue"]\')', 'the way out in Settings');
   var words = await P.a.text('#sync-card');
-  check('Settings explains it in plain words, with the advice to update first', /newer version of Life Studio/.test(words) &&
+  check('Settings explains it in plain words, with the advice to update first', /newer or an older version of Life Studio/.test(words) &&
     /reload/i.test(words) && /safety copy/.test(words), words);
   await P.a.click('[data-sync="rescue"]');
   await P.a.until('PGRE.sync.status().mode === "on" && PGRE.sync.status().error === "" && PGRE.sync.status().working === ""', 'device 1 to send its data');
@@ -2236,6 +2240,268 @@ test('an unreadable newest version: "Use this device\'s data everywhere" is the 
   await P.a.until('!!PGRE.store.state.notes.q31 && !PGRE.sync.status().error', 'device 1 to take it', 20000);
   end = await settled(P, 'after the second way out');
   check('the note written after the damage is everywhere', !!end.notes.q31);
+  await P.close();
+});
+
+/* The safety copies of a device as they are stored, with the flag that keeps
+   a copy of the device's own work. */
+function storedCopies(tab) {
+  return tab.ev('new Promise(function (done, fail) { var r = indexedDB.open("life-studio-sync"); r.onerror = fail; r.onsuccess = function () {' +
+    ' var d = r.result, q = d.transaction("copies").objectStore("copies").getAll(); q.onerror = fail;' +
+    ' q.onsuccess = function () { d.close(); done(q.result.map(function (c) {' +
+    ' return { id: c.id, why: c.why, own: c.own, answers: c.summary && c.summary.answers }; })); }; }; })');
+}
+function noise(fill) { return Buffer.alloc(400, fill); }
+function nothingUnsent(tab) { return tab.ev('PGRE.syncMerge.hashOf(PGRE.store.state) === PGRE.store.state._sync.base.h'); }
+async function wayOut(tab, what) {
+  await tab.go('#/settings');
+  await tab.click('[data-sync="rescue"]');
+  await tab.until('PGRE.sync.status().mode === "on" && PGRE.sync.status().error === "" && PGRE.sync.status().working === ""', what);
+  await tab.go('#/');
+}
+
+test('the way out first takes in the newest version below the unreadable one that opens', async function () {
+  var P = await pair();
+  var from = numbers(await P.a.live());
+  eq('both devices start alike', numbers(await P.b.live()), from);
+  // Device 1 studies and sends it. Device 2 studies too, and never takes that version.
+  await P.a.ev(ACT.answer('q0', true));
+  await P.a.ev(ACT.answer('q8', false));
+  await P.a.ev(ACT.study(301));
+  await P.a.ev(ACT.note('q40', 'sent by device 1'));
+  await ok(P.a);
+  eq('device 1 sent version 2', P.hub.versions(), [1, 2]);
+  await P.b.ev(ACT.answer('q1', true));
+  await P.b.ev(ACT.answer('q50', false));
+  await P.b.ev(ACT.study(47));
+  await P.b.ev(ACT.note('q41', 'kept by device 2'));
+  var want = sum(from, numbers(await P.a.live()), numbers(await P.b.live()));
+  check('device 1 has no work that is not sent', await nothingUnsent(P.a));
+  // A newer version that opens nowhere.
+  P.hub.putVersion(3, noise(9));
+  var r = await P.b.sync();
+  check('device 2 stops at the version it cannot open', /could not be opened/.test(r), r);
+  await wayOut(P.b, 'device 2 to send its data');
+  var top = P.hub.versions().slice(-1)[0], env = await openVersion(P.hub, P.code, top);
+  eq('the new start is above the unreadable version', top, 4);
+  eq('the synced data counts the work of both devices, each once', numbers(env.state), want);
+  check('the synced data has the note of each device', !!env.state.notes.q40 && !!env.state.notes.q41, Object.keys(env.state.notes));
+  eq('device 2 holds the work of both', numbers(await P.b.live()), want);
+  eq('device 1 syncs', await P.a.sync(), 'ok');
+  await P.a.until('PGRE.store.state._sync && PGRE.store.state._sync.gen === ' + env.gen, 'device 1 to take the new start');
+  var liveA = await P.a.live();
+  eq('device 1 holds the work of both', numbers(liveA), want);
+  check('device 1 has the note of each device', !!liveA.notes.q40 && !!liveA.notes.q41, Object.keys(liveA.notes));
+  var copies = await storedCopies(P.a), copy = copies[copies.length - 1] || {};
+  check('device 1 kept a safety copy before it took the new start', /replaced/.test(copy.why), copies);
+  eq('that copy is kept as its own work, though none of it was unsent', copy.own, true);
+  eq('after the way out', numbers(await settled(P, 'after the way out')), want);
+
+  // A version below the unreadable one that does not open either is passed
+  // over, and the one below it is taken in.
+  from = numbers(await P.a.live());
+  await P.a.ev(ACT.answer('q5', true));
+  await P.a.ev(ACT.note('q42', 'sent by device 1 again'));
+  await ok(P.a);
+  var sent = P.hub.versions().slice(-1)[0], mineA = numbers(await P.a.live());
+  check('device 1 again has no work that is not sent', await nothingUnsent(P.a));
+  P.hub.putVersion(sent + 1, noise(7));
+  P.hub.putVersion(sent + 2, noise(8));
+  await P.b.ev(ACT.study(13));
+  want = sum(from, mineA, numbers(await P.b.live()));
+  r = await P.b.sync();
+  check('device 2 stops again', /could not be opened/.test(r), r);
+  await wayOut(P.b, 'device 2 to send its data again');
+  top = P.hub.versions().slice(-1)[0];
+  env = await openVersion(P.hub, P.code, top);
+  eq('the second new start is above both unreadable versions', top, sent + 3);
+  eq('it counts the work of both devices, each once', numbers(env.state), want);
+  check('it has the second note of device 1', !!env.state.notes.q42);
+  eq('device 1 syncs again', await P.a.sync(), 'ok');
+  await P.a.until('PGRE.store.state._sync && PGRE.store.state._sync.gen === ' + env.gen, 'device 1 to take the second new start');
+  eq('device 1 holds the work of both again', numbers(await P.a.live()), want);
+  copies = await storedCopies(P.a);
+  copy = copies[copies.length - 1] || {};
+  eq('its second safety copy is kept as its own work too', copy.own, true);
+  eq('after the second way out', numbers(await settled(P, 'after the second way out')), want);
+  await P.close();
+});
+
+/* The push of this device lost its answer, and a version that does not open
+   came above it: the way out first learns whether that push is in, so it does
+   not take its own version for one that leaves it out. */
+test('the way out after a push of this device whose answer was lost', async function () {
+  for (var variant of ['stored', 'not stored']) {
+    var P = await pair();
+    await P.a.ev(ACT.answer('q0', true));
+    await P.a.ev(ACT.study(100));
+    P.hub.fault(variant === 'stored' ? { method: 'POST', path: /git\/refs$/, dropAfter: true }
+      : { method: 'POST', path: /git\/refs$/, dropBefore: true });
+    var open = 'JSON.parse(localStorage.getItem("pgre-state-v1"))._sync.pending ? "open" : "settled"';
+    var r = await P.a.ev('PGRE.sync.syncNow().then(function () { return "done"; }, function () { return ' + open + '; })');
+    eq(variant + ': the push is left open', r, 'open');
+    eq(variant + ': on the hub or not', P.hub.versions(), variant === 'stored' ? [1, 2] : [1]);
+    var dead = P.hub.versions().slice(-1)[0] + 1;
+    P.hub.putVersion(dead, noise(9));
+    r = await P.a.sync();
+    check(variant + ': device 1 stops at the version it cannot open', /could not be opened/.test(r), r);
+    eq(variant + ': the push is still open', await P.a.ev(open), 'open');
+    var want = numbers(await P.a.live());
+    await wayOut(P.a, variant + ': device 1 to send its data');
+    var top = P.hub.versions().slice(-1)[0], env = await openVersion(P.hub, P.code, top);
+    eq(variant + ': the new start is above the unreadable version', top, dead + 1);
+    eq(variant + ': it holds the data of device 1, each number once', numbers(env.state), want);
+    eq(variant + ': nothing is left open', await P.a.ev(open), 'settled');
+    eq(variant + ': device 2 syncs', await P.b.sync(), 'ok');
+    await P.b.until('PGRE.store.state._sync && PGRE.store.state._sync.gen === ' + env.gen, variant + ': device 2 to take the new start');
+    eq(variant + ': after the way out', numbers(await settled(P, variant + ': after the way out')), want);
+    await P.close();
+  }
+});
+
+test('the way out is refused on a paused device, and Settings does not offer it there', async function () {
+  var P = await pair({ only1: true });
+  P.hub.putVersion(2, noise(9));
+  var r = await P.a.sync();
+  check('device 1 stops at the version it cannot open', /could not be opened/.test(r), r);
+  eq('the way out is offered on a device that syncs', (await P.a.status()).canRescue, true);
+  var exported = await P.a.ev('PGRE.store.exportJSON()');
+  await P.a.ev('PGRE.store.importJSON(' + JSON.stringify(exported) + '); 1');
+  var st = await P.a.status();
+  eq('a restored file pauses sync', st.mode, 'paused');
+  check('the newest version still does not open', st.unreadable === true, st);
+  eq('the way out is not offered', !!st.canRescue, false);
+  await P.a.go('#/settings');
+  await P.a.until('/cannot be opened here/.test(document.querySelector("#sync-card").textContent)', 'the explanation in Settings');
+  check('Settings has no button for it', !(await P.a.ev('!!document.querySelector(\'[data-sync="rescue"]\')')));
+  var words = await P.a.text('#sync-card');
+  check('Settings says where it can be done', /on another device that syncs/.test(words), words);
+  var writes = P.hub.writes();
+  r = await P.a.ev('PGRE.sync.rescue().then(function () { return "ok"; }, function (e) { return e.message; })');
+  check('it is refused in plain words', /paused/.test(r), r);
+  eq('nothing was sent', P.hub.writes(), writes);
+  eq('sync is still paused', (await P.a.status()).mode, 'paused');
+  await P.close();
+});
+
+/* The offline layer of the phone app, as a stand-in: an update waits or not,
+   and whether its answer came. pwa.js, loaded later, cannot replace it. */
+var PWA_DOUBLE = '(function () { window.PGRE = window.PGRE || {}; window.__pwaReady = true; window.__pwaHold = false; window.__applied = 0;' +
+  ' var fake = { enabled: true, installedApp: true,' +
+  ' info: function () { if (window.__pwaHold) return new Promise(function () {}); if (window.__pwaFail) return Promise.reject(new Error("no answer"));' +
+  ' return Promise.resolve({ pack: null, lost: false, app: null, kept: "unknown", barred: false, updateReady: !!window.__pwaReady }); },' +
+  ' applyUpdate: function () { window.__applied++; return Promise.resolve(); } };' +
+  ' Object.defineProperty(window.PGRE, "pwa", { get: function () { return fake; }, set: function () {}, configurable: true }); })();';
+
+test('an unreadable newest version: Settings offers a waiting update first, and the way out only without one', async function () {
+  var P = await pair({ init2: PWA_DOUBLE });
+  P.hub.putVersion(2, noise(9));
+  var r = await P.b.sync();
+  check('device 2 stops at the version it cannot open', /could not be opened/.test(r), r);
+  r = await P.a.sync();
+  check('device 1 stops too', /could not be opened/.test(r), r);
+  var rescue = '!!document.querySelector(\'[data-sync="rescue"]\')', update = '!!document.querySelector(\'[data-sync="update"]\')';
+  // Device 2 runs the offline layer, and an update of Life Studio waits there.
+  await P.b.go('#/settings');
+  await P.b.until(update, 'the update in Settings');
+  var words = await P.b.text('#sync-card');
+  check('it says that an update waits', /update of Life Studio is waiting/.test(words), words);
+  check('no way out while an update waits', !(await P.b.ev(rescue)), words);
+  check('no advice to reload, which keeps the present version', !/reload/i.test(words), words);
+  check('updating the other devices may help too', /older version of Life Studio/.test(words) && /other devices/.test(words), words);
+  await P.b.click('[data-sync="update"]');
+  eq('the button starts the update', await P.b.ev('window.__applied'), 1);
+  // Until the offline layer has answered, no way out either.
+  await P.b.ev('window.__pwaHold = true; 1');
+  await P.b.go('#/');
+  await P.b.go('#/settings');
+  await P.b.until('/Checking whether an update/.test(document.querySelector("#sync-card").textContent)', 'the check for an update');
+  check('no way out before the answer', !(await P.b.ev(rescue)));
+  check('and no update button', !(await P.b.ev(update)));
+  // The question fails: that is no answer either.
+  await P.b.ev('window.__pwaHold = false; window.__pwaFail = true; 1');
+  await P.b.go('#/');
+  await P.b.go('#/settings');
+  await P.b.until('/could not check whether an update/.test(document.querySelector("#sync-card").textContent)', 'the failed check');
+  check('no way out after a failed check', !(await P.b.ev(rescue)));
+  // No update waits: the way out.
+  await P.b.ev('window.__pwaFail = false; window.__pwaReady = false; 1');
+  await P.b.go('#/');
+  await P.b.go('#/settings');
+  await P.b.until(rescue, 'the way out when no update waits');
+  words = await P.b.text('#sync-card');
+  check('it says that no update waits', /No update of Life Studio is waiting/.test(words), words);
+  check('no update button', !(await P.b.ev(update)));
+  // Device 1 (file://) has no offline layer: a reload there loads newer files.
+  await P.a.go('#/settings');
+  await P.a.until(rescue, 'the way out on device 1');
+  words = await P.a.text('#sync-card');
+  check('device 1 is told to reload', /reload this page/.test(words), words);
+  check('updating the other devices may help there too', /older version of Life Studio/.test(words), words);
+  check('device 1 has no update button', !(await P.a.ev(update)));
+  await P.close();
+});
+
+test('a version that opens but that this version of Life Studio cannot use: no way out, read again', async function () {
+  var P = await pair({ only1: true });
+  var good = await openVersion(P.hub, P.code, 1);
+  function reads(n) {
+    var sha = P.hub.refs.get(P.hub.ref(n));
+    return P.hub.requests.filter(function (q) { return q.method === 'GET' && q.url.indexOf('ref=' + sha) !== -1; }).length;
+  }
+  async function readAgain(n, once, what) {
+    for (var i = 0; i < 100 && reads(n) <= once; i++) await sleep(50);
+    check(what, reads(n) > once, reads(n));
+  }
+  var newer = JSON.parse(JSON.stringify(good));
+  newer.n = 2;
+  newer.state.attempts[3].correct = 'a newer kind of answer';
+  var tries = [['a field of a type this version refuses', await forge(P.code, 2, JSON.stringify(newer))],
+    ['content that is not packed', await sealRaw(P.code, 2, Buffer.from('not packed at all'))],
+    ['packed text that is not JSON', await forge(P.code, 2, '{"v":1,')]];
+  var before = canon(await P.a.disk());
+  for (var t of tries) {
+    P.hub.putVersion(2, t[1]);
+    var r = await P.a.sync();
+    check(t[0] + ': it opened, but this version cannot use it', /opened with the key of this device/.test(r) &&
+      /cannot use what is in it/.test(r) && /updating Life Studio on this device and on your other devices may help/.test(r), r);
+    check(t[0] + ': not called damaged', !/could not be opened|damaged/.test(r), r);
+    if (t === tries[0]) check('the reason names the record', /attempts, row 3, field correct/.test(r), r);
+    var st = await P.a.status();
+    eq(t[0] + ': its own code', st.error, 'unusable');
+    check(t[0] + ': no way out', !st.canRescue && !st.unreadable, st);
+    var once = reads(2);
+    r = await P.a.sync();
+    eq(t[0] + ': "Sync now" reads it again', reads(2), once + 1);
+    eq(t[0] + ': nothing changed', canon(await P.a.disk()), before);
+    P.hub.removeVersion(2);
+  }
+  P.hub.putVersion(2, tries[0][1]);
+  await P.a.sync();
+  await P.a.go('#/settings');
+  await P.a.until('/cannot use what is in it/.test(document.querySelector("#sync-card").textContent)', 'the explanation in Settings');
+  var words = await P.a.text('#sync-card');
+  check('Settings offers no way out', !(await P.a.ev('!!document.querySelector(\'[data-sync="rescue"]\')')), words);
+  check('Settings advises to update this device and the others', /reload this page/.test(words) && /other devices/.test(words), words);
+  // A later round of its own reads it again.
+  var seen = reads(2);
+  await P.a.ev('window.dispatchEvent(new Event("online")); 1');
+  await readAgain(2, seen, 'a round of its own reads it again');
+  // A newer version that opens ends the stop by itself.
+  var fine = JSON.parse(JSON.stringify(good));
+  fine.n = 3;
+  P.hub.putVersion(3, await forge(P.code, 3, JSON.stringify(fine)));
+  await P.a.ev('window.dispatchEvent(new Event("online")); 1');
+  await P.a.until('PGRE.sync.status().error === "" && PGRE.store.state._sync.n >= 3', 'a newer version that opens to end the stop');
+  // A version that does not open with the key is remembered, as before.
+  var damaged = P.hub.versions().slice(-1)[0] + 1;
+  P.hub.putVersion(damaged, noise(9));
+  r = await P.a.sync();
+  check('a damaged version could not be opened', /could not be opened/.test(r), r);
+  seen = reads(damaged);
+  await P.a.sync();
+  eq('it is not read again', reads(damaged), seen);
+  eq('the way out is offered for it', (await P.a.status()).canRescue, true);
   await P.close();
 });
 

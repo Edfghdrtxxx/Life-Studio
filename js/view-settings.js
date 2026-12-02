@@ -254,7 +254,52 @@ PGRE.views.settings = (function () {
       (s.lastDay ? 'last study day ' + PGRE.ui.esc(s.lastDay) : 'no study day yet');
   }
 
-  function syncBodyHTML(st) {
+  /* The newest synced version does not open here (st.unreadable), or it
+     opened but this build cannot use it (st.unusable). With the offline layer
+     (https, the installed app) a reload keeps the present version: only
+     "Update now" starts a waiting one. So a waiting update comes first, and the
+     way out only once the layer answered that none waits (`ready` false; null:
+     no answer yet; 'failed': the question failed). On file:// a reload loads
+     the newer files. */
+  function syncStuckHTML(st, ready) {
+    var layer = !!(PGRE.pwa && PGRE.pwa.enabled);
+    var html = st.unreadable
+      ? '<p class="meta">The newest synced version cannot be opened here. It may be damaged. Or another device may ' +
+          'have written it with a newer or an older version of Life Studio.</p>'
+      : '<p class="meta">The newest synced version opened here, but this version of Life Studio cannot use what is in it. ' +
+          'Another device may have written it with a newer or an older version of Life Studio.</p>';
+    if (!layer) {
+      html += '<p class="meta">If another device has a newer version of Life Studio, update this device first: ' +
+        'reload this page. Sync then looks again.</p>';
+    } else if (ready === true) {
+      html += '<p class="meta">An update of Life Studio is waiting on this device. Update first. Sync then looks again.</p>' +
+        '<div class="btn-row">' + syncButton('update', 'Update now', 'btn-primary') + '</div>';
+    } else if (ready === false) {
+      html += '<p class="meta">No update of Life Studio is waiting on this device.</p>';
+    } else if (ready === 'failed') {
+      html += '<p class="meta">This device could not check whether an update of Life Studio is waiting. ' +
+        'Close the app and open it again, then look here again.</p>';
+    } else {
+      html += '<p class="meta">Checking whether an update of Life Studio is waiting on this device…</p>';
+    }
+    html += '<p class="meta">The version may also come from a device with an older version of Life Studio. ' +
+      'Updating Life Studio on your other devices can help too.</p>';
+    if (st.unusable || (layer && ready !== false)) return html;
+    if (st.canRescue) {
+      return html + '<p class="meta">If that does not help, use this device&rsquo;s data everywhere. This device first ' +
+          'takes in the newest synced version that opens here. Then its data becomes the synced data, and each other ' +
+          'device keeps a safety copy of its own data first.</p>' +
+        '<div class="btn-row">' + syncButton('rescue', 'Use this device&rsquo;s data everywhere', 'btn-primary') + '</div>';
+    }
+    if (st.mode === 'paused') {
+      return html + '<p class="meta">If that does not help, open Settings on another device that syncs. There you can ' +
+        'make that device&rsquo;s data the synced data. This device cannot do it while sync is paused here.</p>';
+    }
+    return html + '<p class="meta">If that does not help, open Settings on a device that has synced before. ' +
+      'There you can make that device&rsquo;s data the synced data.</p>';
+  }
+
+  function syncBodyHTML(st, ready) {
     if (!st.supported) return '<p class="meta">This browser is too old for sync.</p>';
     if (!st.connected) {
       return '<p class="meta">First device: create a private repository on GitHub with a README file, and an access ' +
@@ -284,18 +329,7 @@ PGRE.views.settings = (function () {
         '</div>' +
         '<p class="meta">Your other devices keep their data until you decide.</p>';
     }
-    if (st.unreadable) {
-      ask += '<p class="meta">The newest synced version cannot be opened here. It may be damaged, or another ' +
-          'device may have written it with a newer version of Life Studio.</p>' +
-        '<p class="meta">If another device has a newer version, update this device first: reload this page. ' +
-          'Sync then looks again.</p>' +
-        (st.canRescue
-          ? '<p class="meta">If that does not help, use this device&rsquo;s data everywhere. It becomes the synced ' +
-              'data, and each other device keeps a safety copy of its own data first.</p>' +
-            '<div class="btn-row">' + syncButton('rescue', 'Use this device&rsquo;s data everywhere', 'btn-primary') + '</div>'
-          : '<p class="meta">If that does not help, open Settings on a device that has synced before. ' +
-              'There you can make that device&rsquo;s data the synced data.</p>');
-    }
+    if (st.unreadable || st.unusable) ask += syncStuckHTML(st, ready);
     return ask + '<div class="btn-row">' +
       syncButton('now', 'Sync now') +
       (st.canShow ? syncButton('show', 'Show pairing code') : '') +
@@ -312,6 +346,18 @@ PGRE.views.settings = (function () {
     var body = document.getElementById('sync-body'), panel = document.getElementById('sync-panel');
     var copies = document.getElementById('sync-copies');
     var drawn = null, drawnCopies = null, passing = false;
+    var ready = null, asking = false;   // an update of Life Studio waits here (see syncStuckHTML)
+
+    // Asked again at each paint while the newest version does not open: an
+    // update can arrive while this page is open.
+    function askUpdate() {
+      if (asking) return;
+      asking = true;
+      PGRE.pwa.info().then(function (i) { return !!(i && i.updateReady); }, function () { return 'failed'; }).then(function (r) {
+        asking = false;
+        if (r !== ready) { ready = r; paint(); }
+      });
+    }
 
     // Redraw a part only when it changed: what the student is typing stays.
     function paint() {
@@ -319,11 +365,13 @@ PGRE.views.settings = (function () {
       var st = PGRE.sync.status();
       line.textContent = st.line;
       if (passing && !st.waiting && !st.working) say('');   // the connection is back
+      if (!st.unreadable && !st.unusable) ready = null;
+      else if (PGRE.pwa && PGRE.pwa.enabled) askUpdate();
       var key = JSON.stringify([st.supported, st.connected, st.mode, st.canShow, st.emptyHere, st.here, st.there,
-        !!st.unreadable, !!st.canRescue]);
+        !!st.unreadable, !!st.canRescue, !!st.unusable, ready]);
       if (key !== drawn) {
         drawn = key;
-        body.innerHTML = syncBodyHTML(st);
+        body.innerHTML = syncBodyHTML(st, ready);
         hidePanel();
       }
       card.querySelectorAll('[data-sync], [data-synccopy]').forEach(function (b) { b.disabled = !!st.working; });
@@ -395,6 +443,8 @@ PGRE.views.settings = (function () {
           'Each other device keeps a safety copy of its own data first, then takes this data.')) return;
         run(PGRE.sync.rescue());
       },
+      // The offline layer starts the waiting version and reloads the app.
+      update: function () { PGRE.pwa.applyUpdate(); },
       now: function () { run(PGRE.sync.syncNow()); },
       show: function () {
         run(PGRE.sync.pairingCode(), function (code) {

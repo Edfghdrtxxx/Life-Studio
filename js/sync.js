@@ -48,9 +48,16 @@ PGRE.sync = (function () {
   var pulled = null;           // the newest version read: { n, sha, env }
   var unreadable = null;       // the newest version, which does not open here: { n, sha, e }
   var maxGen = 0;              // the highest generation of a version that opened here
-  // Codes of a version that does not open here. Sync then looks again by
-  // itself for a newer one, and Settings offers this device's data everywhere.
-  var UNREADABLE = { decrypt: 1, invalid: 1, size: 1 };
+  // 'decrypt': a version that does not open with the key of this device
+  // (damaged, of another pairing, or sealed by a build that seals another way).
+  // It is not read again in this page, sync looks by itself for a newer one,
+  // and Settings offers this device's data everywhere.
+  // 'unusable': a version this build cannot use (it opened, but what is in it
+  // is refused; or the file is too large): perhaps written by a newer or an
+  // older build. Every round reads it again, sync looks by itself for a newer
+  // one, and nothing overwrites it from here.
+  var UNREADABLE = { decrypt: 1 };
+  var LOOK = { decrypt: 1, unusable: 1 };
   var offer = null;            // not joined: what the hub holds (pulled, or { n: 0 })
   var deferred = false;        // a new start waits until the student leaves the task
   var adrift = false;          // joins again, because its last push is not in the synced data
@@ -107,7 +114,7 @@ PGRE.sync = (function () {
         size += r.value.length;
         if (size > MAX_UNPACKED) {
           reader.cancel().catch(noop);
-          throw stop('size', 'The synced data is larger than this app accepts (20 MB). Nothing was changed on this device.');
+          throw unusable('The synced data is larger than this app accepts (20 MB).', true);
         }
         parts.push(r.value);
         return next();
@@ -133,18 +140,28 @@ PGRE.sync = (function () {
     });
   }
 
+  /* Only a failure of AES-GCM itself says that the bytes do not open with this
+     key. Past it the version opened, and a failure says that this build cannot
+     use what is in it: written by a newer or an older build, perhaps. */
   function unseal(bytes, n, key) {
     var broken = 'The synced data could not be opened with the key of this device: it was damaged or changed, ' +
       'or it belongs to another pairing. Nothing was changed on this device.';
     if (bytes.length < 29) return Promise.reject(stop('decrypt', broken));
     return crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(0, 12), additionalData: bound(n) },
       key, bytes.subarray(12)).then(function (plain) {
-      return gunzip(new Uint8Array(plain));
-    }).then(function (text) {
-      return JSON.parse(text);
-    }).catch(function (e) {
-      throw e && e.sync ? e : stop('decrypt', broken);
-    }).then(function (env) { checkEnvelope(env, n); return env; });
+      return gunzip(new Uint8Array(plain)).then(function (text) {
+        return JSON.parse(text);
+      }).catch(function (e) {
+        throw e && e.sync ? e : unusable('The synced data is not a study state this app can use (it cannot be unpacked or read).', true);
+      }).then(function (env) { checkEnvelope(env, n); return env; });
+    }, function () {
+      throw stop('decrypt', broken);
+    });
+  }
+  function unusable(first, opened) {
+    return stop('unusable', first + (opened ? ' It opened with the key of this device, but this version of Life Studio ' +
+      'cannot use what is in it.' : '') + ' It may come from a newer or an older version of Life Studio: updating ' +
+      'Life Studio on this device and on your other devices may help. Nothing was changed on this device.');
   }
 
   function checkEnvelope(env, n) {
@@ -154,10 +171,7 @@ PGRE.sync = (function () {
       return k === '__proto__' || k === 'constructor' || k === 'prototype' || typeof env.lastOps[k] !== 'string';
     }))) bad = 'lastOps';
     if (!bad) bad = M.validate(env.state);
-    if (bad) {
-      throw stop('invalid', 'The synced data is not a study state this app can use (' + bad + '). ' +
-        'Nothing was changed on this device.');
-    }
+    if (bad) throw unusable('The synced data is not a study state this app can use (' + bad + ').', true);
   }
 
   /* ——— IndexedDB: the keys and the safety copies ——— */
@@ -230,10 +244,11 @@ PGRE.sync = (function () {
      with little or no data, from another device or from anyone who holds the
      pairing code, can so never push out the last copy of real data. A copy
      equal to the newest one is not stored again. The numbers are in the
-     summary, made with the copy, so keeping never reads an old text. */
-  function safetyCopy(why) {
+     summary, made with the copy, so keeping never reads an old text.
+     `mine`: kept as own work whatever ownWork says (see takeOver). */
+  function safetyCopy(why, mine) {
     var st = PGRE.store.state;
-    var rec = { at: new Date().toISOString(), why: why, summary: summary(st), own: ownWork(st),
+    var rec = { at: new Date().toISOString(), why: why, summary: summary(st), own: !!mine || ownWork(st),
       text: JSON.stringify(PGRE.store.withoutSync(st)) };
     return inDb('copies', 'readonly', function (s) { return s.getAll(); }).then(function (all) {
       var newest = all.length ? all[all.length - 1] : null;
@@ -363,7 +378,10 @@ PGRE.sync = (function () {
       cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error', signal: ctl.signal
     }).then(function (res) {
       if (res.status === 200 && opts.raw) {
-        if (num(+res.headers.get('Content-Length')) > MAX_PACKED) throw stop('size', 'The synced file is too large for this app.');
+        if (num(+res.headers.get('Content-Length')) > MAX_PACKED) {
+          ctl.abort();   // every round asks again: do not fetch the rest each time
+          throw unusable('The synced file is larger than this app accepts.');
+        }
         return res.arrayBuffer().then(function (buf) { return { status: 200, bytes: new Uint8Array(buf) }; });
       }
       return res.text().then(function (body) {
@@ -460,8 +478,11 @@ PGRE.sync = (function () {
   function top(versions) { return versions.length ? versions[versions.length - 1] : { n: 0, sha: '' }; }
 
   /* Read, open and check one version. Changes nothing. A version that did
-     not open is not read again: the same commit holds the same bytes. */
-  function pull(version) {
+     not open with the key is not read again: the same commit holds the same
+     bytes. One that opened but could not be used is read again: the build may
+     be new since. `below`: a version below the newest one, which is not
+     remembered as the one that does not open. */
+  function pull(version, below) {
     if (pulled && pulled.n === version.n && pulled.sha === version.sha) return Promise.resolve(pulled);
     if (unreadable && unreadable.n === version.n && unreadable.sha === version.sha) return Promise.reject(unreadable.e);
     return call('GET', '/contents/state.b64?ref=' + version.sha, { raw: true, allow: [404] }).then(function (r) {
@@ -476,7 +497,7 @@ PGRE.sync = (function () {
       if (version.n > last().seen) setLast({ seen: version.n });
       return pulled;
     }, function (e) {
-      if (e && e.sync === 'stop' && M.own(UNREADABLE, e.code)) unreadable = { n: version.n, sha: version.sha, e: e };
+      if (!below && e && e.sync === 'stop' && M.own(UNREADABLE, e.code)) unreadable = { n: version.n, sha: version.sha, e: e };
       throw e;
     });
   }
@@ -690,16 +711,22 @@ PGRE.sync = (function () {
     });
   }
 
-  /* Another device started the data anew. Keep a safety copy, then take it. */
+  /* Another device started the data anew. Keep a safety copy, then take it.
+     A start made in place of a version that did not open there (rescue) may
+     lack work this device sent before: its copy is kept as own work, even
+     with nothing unsent. Not every start: after a run of them, the copy with
+     the unsent work of this device would give way to copies of synced data. */
   function takeOver(got, s) {
     if (busyScreen()) { deferred = true; return Promise.resolve(false); }
-    return replaceWith(got, s, 'before another device replaced the data').then(function () { return true; });
+    var rescued = got.env.rescue === true;
+    return replaceWith(got, s, rescued ? 'before another device replaced the data that could not be opened'
+      : 'before another device replaced the data', null, rescued).then(function () { return true; });
   }
 
-  function replaceWith(got, s, why, build) {
+  function replaceWith(got, s, why, build, mine) {
     function attempt(i) {
       var rev = PGRE.store.state._rev;
-      return safetyCopy(why).then(function () {
+      return safetyCopy(why, mine).then(function () {
         unchanged(s);
         var st = PGRE.store.state;
         if (st._rev !== rev && i < 3) return attempt(i + 1);   // studied meanwhile: copy that too
@@ -723,7 +750,7 @@ PGRE.sync = (function () {
     return !dirtySince || t >= lastChange + T.debounce || t >= dirtySince + T.maxWait;
   }
 
-  /* spec (only "everywhere"): { n, gen, ops } instead of the agreed ones. */
+  /* spec (only "everywhere"): { n, gen, ops, rescue } instead of the agreed ones. */
   function push(versions, opts, spec) {
     var s = meta(), snap = M.clone(M.syncedPart(PGRE.store.state));
     var bad = M.validate(snap);
@@ -736,7 +763,9 @@ PGRE.sync = (function () {
     Object.keys(at.ops || {}).forEach(function (k) { ops[k] = at.ops[k]; });
     ops[cfg.id] = op;
     var pending = { op: op, n: at.n + 1, gen: at.gen, sha: '', base: M.extractBase(snap), ops: ops };
-    return seal({ v: 1, gen: pending.gen, n: pending.n, lastOps: ops, state: snap }).then(upload).then(function (sha) {
+    var env = { v: 1, gen: pending.gen, n: pending.n, lastOps: ops, state: snap };
+    if (at.rescue) env.rescue = true;   // see takeOver
+    return seal(env).then(upload).then(function (sha) {
       unchanged(s);
       pending.sha = sha;
       var next = M.clone(meta());
@@ -884,13 +913,14 @@ PGRE.sync = (function () {
 
   /* Nothing automatic any more until the user acts. After a version that
      does not open, sync still looks at the list by itself (a 304 while it is
-     the same): another device may start the data anew above it. */
+     the same): another device may start the data anew above it. After one
+     that opened but could not be used, each round also reads it again. */
   function halted() { return !!stopped && !stopped.look; }
 
   function note(e) {
     if (!config() || !sec || (e && e.user)) return;
     if (e && e.sync === 'stop') {
-      stopped = { code: e.code, text: e.message, look: M.own(UNREADABLE, e.code) && !!unreadable };
+      stopped = { code: e.code, text: e.message, look: M.own(LOOK, e.code) && (!M.own(UNREADABLE, e.code) || !!unreadable) };
       problem = '';
       return;
     }
@@ -1245,21 +1275,27 @@ PGRE.sync = (function () {
     });
   }
 
-  /* The newest version does not open here: damaged, or written by a newer
-     build of the app. The way out is the WIPE rule's "Use this device's data
-     everywhere": a version above it with a new start (generation), so every
-     other device keeps a safety copy of its own data first and then takes
-     this one. A generation is never above the number of its version, so one
-     above that number is above every start so far, the unread one too. */
+  /* The newest version does not open here: damaged, of another pairing, or
+     sealed by a build that seals another way. The way out is the WIPE rule's
+     "Use this device's data everywhere": a version above it with a new start
+     (generation), so every other device keeps a safety copy of its own data
+     first and then takes this one. A generation is never above the number of
+     its version, so one above that number is above every start so far, the
+     unread one too. First this device takes in the newest version below the
+     unreadable one that opens here, as a round takes in a version, so the
+     work another device sent there is part of the new start. Not on a paused
+     device: its data waits for the answer to the question of the wipe. */
   function rescue() {
     return tryJob(function () {
       if (!sec || !config()) throw sorry('This device is not connected.');
       return userJob('Working…', function () {
         PGRE.store.adoptDisk();
         var s = meta();
-        if (!s || !(s.base || s.paused)) {
-          throw sorry('This device has not joined the synced data yet. Choose this on a device that has.');
+        if (s && s.paused) {
+          throw sorry('Sync is paused on this device, because its progress was reset or restored. ' +
+            'Use the data of another device that syncs instead: open Settings there.');
         }
+        if (!joined(s)) throw sorry('This device has not joined the synced data yet. Choose this on a device that has.');
         return list(true).then(function (versions) {
           var newest = top(versions);
           if (newest.n < Math.max(num(s.seen), last().seen)) {
@@ -1268,9 +1304,14 @@ PGRE.sync = (function () {
           if (!unreadable || unreadable.n !== newest.n || unreadable.sha !== newest.sha) {
             throw sorry('The newest synced version is another one now. Press Sync now first.');
           }
-          unchanged(s);
-          var gen = Math.max(num(s.gen), maxGen, newest.n) + 1;
-          return push(versions, {}, { n: newest.n, gen: gen, ops: M.isObj(s.ops) ? s.ops : {} });
+          return (s.pending ? settleBelow(s, versions) : Promise.resolve()).then(function () {
+            return catchUp(versions, newest);
+          }).then(function () {
+            s = meta();
+            unchanged(s);
+            var gen = Math.max(num(s.gen), maxGen, newest.n) + 1;
+            return push(versions, {}, { n: newest.n, gen: gen, ops: M.isObj(s.ops) ? s.ops : {}, rescue: true });
+          });
         });
       }).then(function () {
         stopped = null;
@@ -1279,6 +1320,46 @@ PGRE.sync = (function () {
         return auto({ force: true });
       });
     });
+  }
+
+  /* A push of this device whose answer is not in, while the newest version
+     does not open: the version of its number says whether it is in, as only
+     one push can make a number. Not there, or not opening either: it is not in
+     what this device takes in, and its data goes out with the new start. */
+  function settleBelow(s, versions) {
+    var p = s.pending, at = versions.filter(function (v) { return v.n === p.n; })[0];
+    return (at ? pull(at, true) : Promise.resolve(null)).catch(function (e) {
+      if (e && e.sync === 'stop' && M.own(UNREADABLE, e.code)) return null;
+      throw e;
+    }).then(function (got) {
+      unchanged(s);
+      if (got && M.own(got.env.lastOps, cfg.id) && got.env.lastOps[cfg.id] === p.op) accepted(s);
+      else dropped(s);
+    });
+  }
+
+  /* The newest version above the agreement of this device and below `newest`
+     that opens here, taken in as a round takes in a version. One that does not
+     open is passed over for the one below it. Any other failure stops. */
+  function catchUp(versions, newest) {
+    var s = meta(), below = versions.filter(function (v) { return v.n > s.n && v.n < newest.n; }).reverse();
+    function from(i) {
+      if (i >= below.length) return Promise.resolve();
+      return pull(below[i], true).then(function () {
+        return takeIn(below[i]).then(function (up) {
+          if (up) return;
+          throw sorry(adrift
+            ? 'This device and the synced data do not agree on what this device sent last. Choose above what this ' +
+              'device should do, then try again. Nothing was sent.'
+            : 'Another device started the data anew. This device takes that data when you leave the current page. ' +
+              'Then try again. Nothing was sent.');
+        });
+      }, function (e) {
+        if (e && e.sync === 'stop' && M.own(UNREADABLE, e.code)) return from(i + 1);
+        throw e;
+      });
+    }
+    return from(0);
   }
 
   function sendEverywhere(versions, got, s, i) {
@@ -1341,8 +1422,12 @@ PGRE.sync = (function () {
       out.line = 'Looking at the sync storage…';
     }
     if (stopped && stopped.look) {
-      out.unreadable = true;
-      out.canRescue = !!(s && (s.base || s.paused));
+      // Does not open with the key: the way out, on a device that syncs.
+      // Opened, but this build cannot use it: only an update helps.
+      if (M.own(UNREADABLE, stopped.code)) {
+        out.unreadable = true;
+        out.canRescue = joined(s);
+      } else out.unusable = true;
       out.line = stopped.text + ' Sync looks again by itself for a newer version.';
     } else if (stopped) out.line = 'Sync stands still. ' + stopped.text;
     // A short outage is normal and passes by itself: no reason is shown yet.
