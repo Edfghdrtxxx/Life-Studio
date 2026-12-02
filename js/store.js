@@ -1131,8 +1131,10 @@ PGRE.store = {
           localStorage.setItem(this.KEY, blob);
         } catch (full) {
           // A phone has room for about 2.6 million characters: the extra
-          // browser copy gives way to the study data itself.
-          if (!sync) throw full;
+          // browser copy gives way to the study data itself. Not for a trial
+          // write: a synced state that does not fit is refused as it is, and
+          // the copy stays.
+          if (!sync || (opts && opts.trial)) throw full;
           localStorage.removeItem(this.KEY + '-backup');
           localStorage.setItem(this.KEY, blob);
         }

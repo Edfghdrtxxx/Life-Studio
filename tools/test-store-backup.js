@@ -20,13 +20,29 @@ function assert(cond, msg) {
 }
 
 var disk = {};
+// The characters the localStorage double holds in all, like a phone's
+// storage; 0 is no limit. A write past it throws, as a full browser does.
+var quota = 0;
+function used(except) {
+  var n = 0;
+  for (var k in disk) if (k !== except) n += disk[k].length;
+  return n;
+}
 function makeSandbox(fetchImpl) {
   var webcrypto = crypto.webcrypto;
   var sandbox = {
     console: console,
     localStorage: {
       getItem: function (k) { return k in disk ? disk[k] : null; },
-      setItem: function (k, v) { disk[k] = String(v); },
+      setItem: function (k, v) {
+        v = String(v);
+        if (quota && used(k) + v.length > quota) {
+          var full = new Error('The quota has been exceeded.');
+          full.name = 'QuotaExceededError';
+          throw full;
+        }
+        disk[k] = v;
+      },
       removeItem: function (k) { delete disk[k]; }
     },
     window: {
@@ -222,7 +238,51 @@ function main() {
   });
 }
 
+/* A synced state that does not fit (store.save with opts.trial, from
+   js/sync.js) is refused as it is: the browser copy of the progress stays.
+   The student's own save may still give the copy up for room. */
+function trialSave() {
+  console.log('\na trial save that does not fit keeps the browser copy');
+  function setup() {
+    disk = {};
+    quota = 0;
+    var tab = makeSandbox(function () { return Promise.reject(new Error('no helper')); });
+    seedStore(tab);
+    tab.PGRE.sync = { owns: function () { return true; }, noteSaved: function () {} };
+    tab.PGRE.store.state._sync = { v: 1, n: 1 };
+    tab.PGRE.store.save();
+    var copy = JSON.stringify(tab.PGRE.store.withoutSync(tab.PGRE.store.state));
+    disk['pgre-state-v1-backup'] = copy;
+    // Room for what is stored now and a little more, not for the copy and a
+    // state half as large again.
+    quota = used('') + 100;
+    tab.PGRE.store.state.filler = new Array(Math.ceil(copy.length / 2)).join('x');
+    return { tab: tab, main: disk['pgre-state-v1'], copy: copy };
+  }
+
+  var a = setup();
+  var big = JSON.stringify(a.tab.PGRE.store.state).length;
+  assert(big + a.copy.length > quota && big <= quota,
+    'the new state fits only without the browser copy (' + big + ' characters, room for ' + quota + ')');
+  var rev = a.tab.PGRE.store.state._rev;
+  var ok = a.tab.PGRE.store.save({ trial: true });
+  assert(ok === false, 'the trial save is refused');
+  assert(disk['pgre-state-v1-backup'] === a.copy, 'the browser copy is still there after the refused trial save');
+  assert(disk['pgre-state-v1'] === a.main, 'the stored state is the one before');
+  assert(a.tab.PGRE.store.canWrite(), 'a refused trial save leaves canWrite true');
+  assert(a.tab.PGRE.store.state._rev === rev, 'a refused trial save counts no write');
+
+  var b = setup();
+  var own = b.tab.PGRE.store.save();
+  assert(own === true, 'the student\'s own save of the same state goes through');
+  assert(!('pgre-state-v1-backup' in disk), 'the student\'s own save gives the browser copy up for room');
+  assert(JSON.parse(disk['pgre-state-v1']).filler === b.tab.PGRE.store.state.filler, 'the new state is stored');
+  quota = 0;
+}
+
 main().then(function () {
+  trialSave();
+}).then(function () {
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   process.exit(failed ? 1 : 0);
 }).catch(function (err) {
