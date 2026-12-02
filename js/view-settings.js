@@ -320,7 +320,7 @@ PGRE.views.settings = (function () {
       var key = list.map(function (c) { return c.id; }).join();
       if (key === drawnCopies) return;
       drawnCopies = key;
-      copies.innerHTML = !list.length ? '' : '<p class="meta" style="margin-top:14px">Safety copies on this device (the newest three):</p>' +
+      copies.innerHTML = !list.length ? '' : '<p class="meta" style="margin-top:14px">Safety copies on this device (the newest three, the last one with work not yet synced, and the one with the most study data):</p>' +
         '<ul class="backup-snap-list">' + list.map(function (c) {
           return '<li class="backup-snap"><span>' + PGRE.ui.esc(new Date(c.at).toLocaleString()) + ', ' + PGRE.ui.esc(c.why) +
             ': ' + syncSummary(c.summary) + '</span>' +

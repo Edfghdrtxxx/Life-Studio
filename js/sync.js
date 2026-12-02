@@ -218,21 +218,67 @@ PGRE.sync = (function () {
     });
   }
 
-  /* Full text of the state before this device gave it up. Newest three. */
+  /* Full text of the state before this device gave it up. Kept are the
+     newest three, the newest copy that holds work of this device the hub does
+     not have (`own`), and the copy with the most study data (summary: answers
+     and reviews, then xp, then the newer), at most five: a run of new starts
+     with little or no data, from another device or from anyone who holds the
+     pairing code, can so never push out the last copy of real data. A copy
+     equal to the newest one is not stored again. The numbers are in the
+     summary, made with the copy, so keeping never reads an old text. */
   function safetyCopy(why) {
     var st = PGRE.store.state;
-    var rec = { at: new Date().toISOString(), why: why, summary: summary(st),
+    var rec = { at: new Date().toISOString(), why: why, summary: summary(st), own: ownWork(st),
       text: JSON.stringify(PGRE.store.withoutSync(st)) };
-    return inDb('copies', 'readwrite', function (s) { return s.add(rec); }).then(function () {
-      return inDb('copies', 'readonly', function (s) { return s.getAllKeys(); });
-    }).then(function (ids) {
-      var old = ids.slice().sort(function (a, b) { return a - b; }).slice(0, -KEEP_COPIES);
-      return Promise.all(old.map(function (id) {
-        return inDb('copies', 'readwrite', function (s) { return s.delete(id); });
+    return inDb('copies', 'readonly', function (s) { return s.getAll(); }).then(function (all) {
+      var newest = all.length ? all[all.length - 1] : null;
+      if (newest && newest.text === rec.text) {
+        if (!rec.own || newest.own !== false) return all;
+        newest.own = true;
+        return inDb('copies', 'readwrite', function (s) { return s.put(newest); }).then(function () { return all; });
+      }
+      return inDb('copies', 'readwrite', function (s) { return s.add(rec); }).then(function (id) {
+        rec.id = id;
+        return all.concat([rec]);
+      });
+    }).then(function (all) {
+      var keep = keptCopies(all);
+      return Promise.all(all.filter(function (c) { return !keep[c.id]; }).map(function (c) {
+        return inDb('copies', 'readwrite', function (s) { return s.delete(c.id); });
       }));
     }).catch(function () {
       throw stop('copy', 'A safety copy could not be stored on this device, so nothing was changed.');
     });
+  }
+  /* Study work of this device the hub does not have: its numbers or records
+     differ from what it last agreed on, or it never agreed on anything (never
+     synced, or paused after a wipe). Not the whole synced part: right after
+     taking new data the app fills in settings, one-shot markers and today's
+     card list, and every copy would count as own work. */
+  var STUDY_NUMBERS = ['xp', 'q', 't', 'd', 'ts', 'm', 'rm'];
+  var STUDY_RECORDS = ['attempts', 'sessions', 'exams', 'cards', 'notes', 'cardNotes', 'bookmarks', 'userCards',
+    'formulaSuspended', 'mistakes', 'plan', 'achievements'];
+  function ownWork(st) {
+    var b = st && M.isObj(st._sync) ? st._sync.base : null;
+    if (!M.isObj(b) || !M.isObj(b.f)) return true;
+    var x = M.extractBase(st, true);
+    function bag(fps) { return (String(fps || '').match(/[\s\S]{8}/g) || []).sort().join(''); }
+    return STUDY_NUMBERS.some(function (k) { return M.canon(x[k]) !== M.canon(b[k]); }) ||
+      STUDY_RECORDS.some(function (k) { return bag(x.f[k]) !== bag(b.f[k]); });
+  }
+  /* ids -> 1 of the copies to keep. A copy from before `own` counts as own. */
+  function keptCopies(all) {
+    var list = all.slice().sort(function (a, b) { return a.id - b.id; }), keep = {}, mine = null, rich = null;
+    function size(c) { var s = M.isObj(c.summary) ? c.summary : {}; return [num(s.answers) + num(s.reviews), num(s.xp)]; }
+    list.slice(-KEEP_COPIES).forEach(function (c) { keep[c.id] = 1; });
+    list.forEach(function (c) {
+      if (c.own !== false) mine = c;
+      var a = size(c), b = rich ? size(rich) : null;
+      if (!b || a[0] > b[0] || (a[0] === b[0] && a[1] >= b[1])) rich = c;
+    });
+    if (mine) keep[mine.id] = 1;
+    if (rich) keep[rich.id] = 1;
+    return keep;
   }
   function safetyCopies() {
     if (!config() && !localStorage.getItem(LAST_KEY)) return Promise.resolve([]);

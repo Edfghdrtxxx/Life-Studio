@@ -215,6 +215,9 @@ PGRE.store = {
     var st = this.state;
     if (!st || !disk || typeof disk !== 'object') return;
     var isObj = function (v) { return !!v && typeof v === 'object' && !Array.isArray(v); };
+    // Own entries only: a key such as "toString" or "valueOf" must not find
+    // the member every object inherits, or the record is lost.
+    var has = function (o, k) { return !!o && Object.prototype.hasOwnProperty.call(o, k); };
 
     // append-only logs: union by identity, keep live order then unseen disk
     // entries appended after (chronological-ish).
@@ -237,16 +240,18 @@ PGRE.store = {
       // per field because two tabs can fold the same trimmed cardReviews rows.
       st.reviewMonths = isObj(st.reviewMonths) ? st.reviewMonths : {};
       for (var rm in disk.reviewMonths) {
+        if (!has(disk.reviewMonths, rm)) continue;
         var dm = disk.reviewMonths[rm];
         if (!isObj(dm)) continue;
-        var lm = st.reviewMonths[rm] || (st.reviewMonths[rm] = {});
+        var lm = (has(st.reviewMonths, rm) && st.reviewMonths[rm]) || (st.reviewMonths[rm] = {});
         for (var rs in dm) {
+          if (!has(dm, rs)) continue;
           var dsub = dm[rs];
           if (!isObj(dsub)) continue;
-          var lsub = lm[rs] || (lm[rs] = {});
+          var lsub = (has(lm, rs) && lm[rs]) || (lm[rs] = {});
           ['yR', 'yA', 'mR', 'mA'].forEach(function (f) {
             var v = dsub[f];
-            if (typeof v === 'number' && v > (lsub[f] || 0)) lsub[f] = v;
+            if (typeof v === 'number' && v > ((has(lsub, f) && lsub[f]) || 0)) lsub[f] = v;
           });
         }
       }
@@ -289,10 +294,13 @@ PGRE.store = {
     if (isObj(disk.tombstones)) {
       if (!isObj(st.tombstones)) st.tombstones = {};
       for (var tm in disk.tombstones) {
-        if (!isObj(st.tombstones[tm])) st.tombstones[tm] = {};
+        if (!has(disk.tombstones, tm)) continue;
+        if (!has(st.tombstones, tm) || !isObj(st.tombstones[tm])) st.tombstones[tm] = {};
         for (var tk in disk.tombstones[tm]) {
+          if (!has(disk.tombstones[tm], tk)) continue;
           var ts = disk.tombstones[tm][tk];
-          if (!st.tombstones[tm][tk] || ts > st.tombstones[tm][tk]) st.tombstones[tm][tk] = ts;
+          var tsHere = has(st.tombstones[tm], tk) ? st.tombstones[tm][tk] : undefined;
+          if (!tsHere || ts > tsHere) st.tombstones[tm][tk] = ts;
         }
       }
     }
@@ -381,21 +389,22 @@ PGRE.store = {
      'userCards'].forEach(function (k) {
       if (!isObj(disk[k])) return;
       if (!isObj(st[k])) st[k] = {};
-      var tombed = st.tombstones && st.tombstones[k];
+      var tombed = has(st.tombstones, k) ? st.tombstones[k] : null;
       for (var key in disk[k]) {
-        if (tombed && tombed[key]) {
+        if (!has(disk[k], key)) continue;
+        if (tombed && has(tombed, key) && tombed[key]) {
           var rt = recTs(k, disk[k][key]);
           if (!rt || rt <= tombed[key]) continue;      // stale copy — tombstone wins
           delete tombed[key];                          // newer record = re-add
         }
-        if (!(key in st[k]) || recNewer(k, disk[k][key], st[k][key])) st[k][key] = disk[k][key];
+        if (!has(st[k], key) || recNewer(k, disk[k][key], st[k][key])) st[k][key] = disk[k][key];
       }
     });
     for (var tm2 in TOMBED) {
-      var tb = st.tombstones && st.tombstones[tm2];
+      var tb = has(st.tombstones, tm2) ? st.tombstones[tm2] : null;
       if (!tb || !isObj(st[tm2])) continue;
       for (var tk2 in tb) {
-        if (!(tk2 in st[tm2])) continue;
+        if (!has(tb, tk2) || !has(st[tm2], tk2)) continue;
         var lts = recTs(tm2, st[tm2][tk2]);
         if (!lts || lts <= tb[tk2]) delete st[tm2][tk2]; // stale live copy
         else delete tb[tk2];                             // live re-add clears it
@@ -405,13 +414,16 @@ PGRE.store = {
     if (isObj(disk.achievements)) {
       if (!isObj(st.achievements)) st.achievements = {};
       for (var a in disk.achievements) {
-        if (!(a in st.achievements) || disk.achievements[a] < st.achievements[a]) st.achievements[a] = disk.achievements[a];
+        if (!has(disk.achievements, a)) continue;
+        if (!has(st.achievements, a) || disk.achievements[a] < st.achievements[a]) st.achievements[a] = disk.achievements[a];
       }
     }
     // studyLog: per-day max — summing would double-count two tabs open at once
     if (isObj(disk.studyLog)) {
       if (!isObj(st.studyLog)) st.studyLog = {};
-      for (var d in disk.studyLog) st.studyLog[d] = Math.max(st.studyLog[d] || 0, disk.studyLog[d]);
+      for (var d in disk.studyLog) {
+        if (has(disk.studyLog, d)) st.studyLog[d] = Math.max((has(st.studyLog, d) && st.studyLog[d]) || 0, disk.studyLog[d]);
+      }
     }
 
     // counters / monotonic scalars
@@ -563,7 +575,8 @@ PGRE.store = {
     if (isObj(disk.packReceipts)) {
       if (!isObj(st.packReceipts)) st.packReceipts = {};
       for (var pk in disk.packReceipts) {
-        var dPk = disk.packReceipts[pk], lPk = st.packReceipts[pk];
+        if (!has(disk.packReceipts, pk)) continue;
+        var dPk = disk.packReceipts[pk], lPk = has(st.packReceipts, pk) ? st.packReceipts[pk] : undefined;
         if (!lPk || ((dPk && dPk.completedAt) || '') > ((lPk && lPk.completedAt) || '')) {
           st.packReceipts[pk] = dPk;
         }
@@ -685,7 +698,7 @@ PGRE.store = {
     for (var op in extra) {
       if (!Object.prototype.hasOwnProperty.call(extra, op)) continue;
       var inc = extra[op];
-      var have = into[op];
+      var have = Object.prototype.hasOwnProperty.call(into, op) ? into[op] : undefined;
       if (!have || (Number(inc && inc.at) || 0) >= (Number(have && have.at) || 0)) into[op] = inc;
     }
   },

@@ -70,7 +70,8 @@ function richState() {
     questions: {}, topics: { mechanics: { attempted: 40, correct: 30, xp: 400 }, em: { attempted: 20, correct: 10, xp: 150 } },
     achievements: { 'first-light': '2026-07-14T09:00:00.000Z', 'made-up': '2026-08-01T09:00:00.000Z' },
     plan: { 'p-old': { done: '2026-08-02T10:00:00.000Z', xpGranted: true } },
-    daysActive: [], streak: { current: 3, best: 9, lastDay: null },
+    // The streak is the run of study days below that ends yesterday (store.touchDay).
+    daysActive: [], streak: { current: 30, best: 30, lastDay: null },
     today: { date: TODAY, answered: 4, correct: 3, run: 2, bestRun: 3, topics: ['mechanics'], planTasks: 1, notesVisited: true, claimed: [], examAnswered: 0, qotd: null },
     flags: { quickThinker: true, matchBest: { six: 41 } }, attempts: [], sessions: [], mistakes: {}, exams: [],
     notes: { q1: { text: 'PLAINTEXT-MARKER note one', updatedAt: iso(5) }, q2: { text: 'note two', updatedAt: iso(4) } },
@@ -229,6 +230,9 @@ async function device(which, hub, opts) {
     init += '(function () { var real = EventTarget.prototype.addEventListener; EventTarget.prototype.addEventListener = function (t, f) {' +
       'if (typeof f === "function" && (f.name === "beat" || /beat\\(\\); flush/.test(String(f)))) return; return real.apply(this, arguments); }; })();';
     if (o.deaf) init += 'window.addEventListener("storage", function (e) { e.stopImmediatePropagation(); }, true);';
+    // A device whose clock is wrong by opts.clock milliseconds (a phone set by hand).
+    if (opts.clock) init += '(function (off) { var Real = Date, realNow = Date.now; window.Date = class extends Real {' +
+      ' constructor(...a) { if (a.length) super(...a); else super(realNow() + off); } static now() { return realNow() + off; } }; })(' + opts.clock + ');';
     if (o.noLocks) init += 'Object.defineProperty(Navigator.prototype, "locks", { get: function () { return undefined; } });';
     if (opts.seed) init += 'try { if (localStorage.getItem("pgre-state-v1") === null && !localStorage.getItem("test-seeded")) { localStorage.setItem("pgre-state-v1", ' +
       JSON.stringify(JSON.stringify(opts.seed)) + '); } } catch (e) {}';
@@ -343,7 +347,7 @@ async function pair(opts) {
   var hub = createMockHub(opts.hub);
   await hub.listen();
   var P = { hub: hub };
-  P.A = await device(1, hub, { seed: opts.seed || richState(), timing: opts.timing, init: opts.init });
+  P.A = await device(1, hub, { seed: opts.seed || richState(), timing: opts.timing, init: opts.init, clock: opts.clock1 });
   P.a = await P.A.open();
   await connectFirst(P.a, hub);
   await P.a.click('[data-sync="seed"]');
@@ -351,7 +355,7 @@ async function pair(opts) {
   await idle(P.a);
   P.code = await pairingCode(P.a);
   if (!opts.only1) {
-    P.B = await device(2, hub, { timing: opts.timing, init: opts.init });
+    P.B = await device(2, hub, { timing: opts.timing, init: opts.init, clock: opts.clock2 });
     P.b = await P.B.open();
     await pasteCode(P.b, P.code);
     await P.b.click('[data-sync="use"]');
@@ -580,6 +584,28 @@ test('today: run, topics, streak and study days', async function () {
   await P.close();
 });
 
+/* Device 1 studied on the day before yesterday and today, device 2 yesterday:
+   neither device's own run reaches the other's, the three days in a row do. */
+test('the streak: a study day of one device joins the runs of both', async function () {
+  var seed = richState(), day = function (n) {
+    var d = new Date(Date.now() - n * 86400000);
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  };
+  seed.daysActive = seed.daysActive.filter(function (d) { return d <= day(5); });
+  seed.streak = { current: seed.daysActive.length, best: seed.daysActive.length + 4, lastDay: day(5) };
+  var P = await pair({ seed: seed });
+  await P.a.ev('PGRE.store.touchDay(' + JSON.stringify(day(2)) + '); PGRE.store.touchDay(' + JSON.stringify(day(0)) + '); PGRE.store.save(); 1');
+  await P.b.ev('PGRE.store.touchDay(' + JSON.stringify(day(1)) + '); PGRE.store.save(); 1');
+  eq('device 1 alone: a streak of one', (await P.a.live()).streak.current, 1);
+  eq('device 2 alone: a streak of one', (await P.b.live()).streak.current, 1);
+  var end = await settled(P);
+  check('all three days are study days', [day(2), day(1), day(0)].every(function (d) { return end.daysActive.indexOf(d) !== -1; }), end.daysActive.slice(-5));
+  eq('the streak is three days, ending today', [end.streak.current, end.streak.lastDay], [3, day(0)]);
+  eq('the best streak is kept', end.streak.best, seed.streak.best);
+  eq('the dashboard shows three', await P.b.ev('PGRE.store.liveStreak()'), 3);
+  await P.close();
+});
+
 test('cards: different cards, the same card, and an undo', async function () {
   var P = await pair();
   var op1 = await P.a.ev(ACT.grade('c1', 'good'));
@@ -677,17 +703,66 @@ test('own cards and notes: delete, add again, same number on both devices', asyn
     eq('with its own grade', found.map(function (id) { return end.cards[id].lastGrade; }), ['again']);
     check('the deleted one is gone', !Object.keys(end.userCards).some(function (id) { return end.userCards[id].front === 'made and deleted ' + first; }));
   }
-  // Edited here, deleted there later: still a deletion.
+  // Edited here, deleted there before the two synced: the change stands,
+  // whatever the clocks say (a deletion can be done again, a lost edit not).
   await P.b.ev('PGRE.userCardOps.save({ id: ' + JSON.stringify(found[0]) + ', subject: "physics", front: "edited", back: "b" }); 1');
   await sleep(20);
   await P.a.ev('PGRE.userCardOps.remove(' + JSON.stringify(found[0]) + '); 1');
   end = await settled(P, 'edited, then deleted on the other');
-  check('the later deletion counts', !Object.keys(end.userCards).some(function (id) { return end.userCards[id].front === 'edited'; }));
+  check('the edit stands against the deletion', Object.keys(end.userCards).filter(function (id) { return end.userCards[id].front === 'edited'; }).length === 1);
+  await P.a.ev('PGRE.userCardOps.remove(' + JSON.stringify(found[0]) + '); 1');
+  end = await settled(P, 'deleted once more');
+  check('deleted once more, it is gone', !Object.keys(end.userCards).some(function (id) { return end.userCards[id].front === 'edited'; }));
   // Bookmarks.
   await P.a.ev('PGRE.notes.toggleBookmark("q3"); 1');
   await P.b.ev('PGRE.notes.toggleBookmark("q20"); 1');
   end = await settled(P, 'bookmarks');
   check('bookmark removed here, added there', !end.bookmarks.q3 && end.bookmarks.q20);
+  await P.close();
+});
+
+/* A phone whose clock is set wrong: a deletion and a change are decided by
+   what each device changed since the two last agreed, never by their clocks.
+   Device 2's clock is ten minutes behind (near midnight device 1's is ahead
+   instead, so that no page changes its date). */
+test('deletions with the two device clocks ten minutes apart', async function () {
+  var now = new Date(), slow = now.getHours() * 60 + now.getMinutes() >= 30;
+  var P = await pair({ clock1: slow ? 0 : 600000, clock2: slow ? -600000 : 0 });
+  var skew = await P.a.ev('Date.now()') - await P.b.ev('Date.now()');
+  check('device 2\'s clock is about ten minutes behind', skew > 590000 && skew < 620000, skew);
+  await P.a.ev(ACT.note('q40', 'note to delete on device 2'));
+  await P.a.ev('PGRE.notes.toggleBookmark("q41"); 1');
+  var cardId = await P.a.ev(ACT.card('card to delete on device 2'));
+  await P.a.ev(ACT.note('q42', 'note device 1 deletes, device 2 writes again'));
+  await P.a.ev(ACT.note('q43', 'note device 1 deletes while device 2 edits'));
+  await P.a.ev('PGRE.notes.toggleBookmark("q44"); 1');
+  await settled(P, 'written on device 1');
+  // 1. Deleted on device 2, whose clock says this was before it was written.
+  await P.b.ev(ACT.note('q40', ''));
+  await P.b.ev('PGRE.notes.toggleBookmark("q41"); 1');
+  await P.b.ev('PGRE.userCardOps.remove(' + JSON.stringify(cardId) + '); 1');
+  var end = await settled(P, 'deleted on the slow device');
+  check('a note deleted on the device with the slow clock stays deleted', !end.notes.q40, end.notes.q40);
+  check('a bookmark too', !end.bookmarks.q41, end.bookmarks.q41);
+  check('and a card of the student\'s own', !end.userCards[cardId], Object.keys(end.userCards));
+  // 2. Deleted on device 1; device 2 takes the deletion in, then writes the
+  // note and sets the bookmark again.
+  await P.a.ev(ACT.note('q42', ''));
+  await P.a.ev('PGRE.notes.toggleBookmark("q44"); 1');
+  await ok(P.a);
+  await ok(P.b);
+  check('device 2 has the deletion', !(await P.b.live()).notes.q42);
+  await P.b.ev(ACT.note('q42', 'written again on the slow device'));
+  await P.b.ev('PGRE.notes.toggleBookmark("q44"); 1');
+  end = await settled(P, 'written again after the deletion');
+  eq('the note written again stays', end.notes.q42 && end.notes.q42.text, 'written again on the slow device');
+  check('the bookmark set again stays', !!end.bookmarks.q44, end.bookmarks.q44);
+  // 3. Deleted on device 1 while device 2, not synced yet, edits it.
+  await P.a.ev(ACT.note('q43', ''));
+  await ok(P.a);
+  await P.b.ev(ACT.note('q43', 'edited on the slow device'));
+  end = await settled(P, 'edited against a deletion');
+  eq('the edit stands against the deletion', end.notes.q43 && end.notes.q43.text, 'edited on the slow device');
   await P.close();
 });
 
@@ -1360,7 +1435,9 @@ test('wipe: "Use this device\'s data everywhere" and the safety copy on the othe
   await P.a.sync();
   eq('device 1 has the cards and the note again', synced(await P.a.live()), beforeB);
   await settled(P, 'after both');
-  check('never more than three safety copies', (await P.b.copies()).length <= 3 && (await P.a.copies()).length <= 3);
+  var copiesB = await P.b.copies(), copiesA = await P.a.copies();
+  check('at most five safety copies', copiesB.length <= 5 && copiesA.length <= 5, [copiesA.length, copiesB.length]);
+  check('the copy with the unsent note of device 2 is kept', copiesB.some(function (c) { return /replaced/.test(c.why); }), copiesB);
   await P.close();
 });
 
@@ -1383,6 +1460,86 @@ test('wipe: an import pauses too; two devices that both start anew; a lost answe
   r = await P.b.ev('PGRE.sync.choose("back").then(function () { return "ok"; }, function (e) { return e.message; })');
   eq('it can get the data back', r, 'ok');
   await settled(P, 'both again');
+  await P.close();
+});
+
+/* Device 1 empties its data and sends it everywhere: a new start. */
+async function newStart(tab) {
+  await typeReset(tab, '#reset-all-btn');
+  await tab.until('PGRE.sync.status().mode === "paused"', 'the pause');
+  await tab.click('[data-sync="everywhere"]');
+  await tab.until('PGRE.sync.status().mode === "on"', 'the new start to be sent');
+  await idle(tab);
+}
+async function takeStart(tab, gen) {
+  await tab.go('#/');
+  eq('device 2 syncs', await tab.sync(), 'ok');
+  await tab.until('PGRE.store.state._sync && PGRE.store.state._sync.gen === ' + gen, 'device 2 to take new start ' + gen);
+}
+
+/* Another device, or anyone who holds the pairing code, starts the data anew
+   with empty data, again and again. Device 2 had nothing unsent: the copy of
+   its real data stays, is listed in Settings and can be restored. */
+test('safety copies: four new starts with empty data keep the copy of the real data', async function () {
+  var P = await pair();
+  var real = synced(await P.b.live());
+  for (var gen = 2; gen <= 5; gen++) {
+    await newStart(P.a);
+    await takeStart(P.b, gen);
+  }
+  var copies = await P.b.copies();
+  check('at most five safety copies', copies.length <= 5, copies.length);
+  var rich = copies.filter(function (c) { return c.summary && c.summary.answers === real.attempts.length; });
+  check('the copy of the real data is kept', rich.length === 1, copies.map(function (c) { return c.summary; }));
+  // A round that stored its copy and then could not save: the next round
+  // does not store the same copy a second time.
+  await newStart(P.a);
+  await P.b.go('#/');
+  await P.b.ev('window.__realSet = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { ' +
+    'if (k === "pgre-state-v1") throw new DOMException("full", "QuotaExceededError"); return window.__realSet.call(this, k, v); }; 1');
+  var r = await P.b.sync();
+  check('the save fails', /no room/.test(r), r);
+  var ids = (await P.b.copies()).map(function (c) { return c.id; });
+  await P.b.ev('Storage.prototype.setItem = window.__realSet; 1');
+  await takeStart(P.b, 6);
+  eq('the same copy is not stored twice', (await P.b.copies()).map(function (c) { return c.id; }), ids);
+  // Listed in Settings, and restorable from there.
+  rich = (await P.b.copies()).filter(function (c) { return c.summary && c.summary.answers === real.attempts.length; });
+  check('the copy of the real data is still kept', rich.length === 1);
+  if (rich.length === 1) {
+    await P.b.go('#/settings');
+    await P.b.until('!!document.querySelector(\'[data-synccopy="' + rich[0].id + '"]\')', 'the copy of the real data in Settings');
+    await P.b.click('[data-synccopy="' + rich[0].id + '"]');
+    await P.b.until('PGRE.sync.status().mode === "paused"', 'a restore pauses sync');
+    eq('the restored data is the real data', synced(await P.b.live()), real);
+  }
+  await P.close();
+});
+
+/* Device 2 studies on top of a new start and has not sent it when the next
+   new starts arrive: that copy is not pushed out by the newer ones, nor by
+   the copy with the most data. */
+test('safety copies: the copy with unsent work of this device outlives newer copies', async function () {
+  var P = await pair();
+  var real = synced(await P.b.live());
+  await newStart(P.a);
+  await takeStart(P.b, 2);
+  for (var i = 0; i < 3; i++) await P.b.ev(ACT.answer('q' + i, true));
+  var mine = synced(await P.b.live());
+  eq('three unsent answers', mine.attempts.length, 3);
+  for (var gen = 3; gen <= 6; gen++) {
+    await newStart(P.a);
+    await takeStart(P.b, gen);
+  }
+  var copies = await P.b.copies();
+  check('at most five safety copies', copies.length <= 5, copies.length);
+  var own = copies.filter(function (c) { return c.summary && c.summary.answers === 3; });
+  check('the copy with the unsent answers is kept', own.length === 1, copies.map(function (c) { return c.summary; }));
+  check('and the copy of the real data', copies.some(function (c) { return c.summary && c.summary.answers === real.attempts.length; }));
+  if (own.length) {
+    eq('it can be restored', await P.b.ev('PGRE.sync.restoreSafetyCopy(' + own[0].id + ').then(function () { return "ok"; }, function (e) { return e.message; })'), 'ok');
+    eq('with the unsent answers', synced(await P.b.live()), mine);
+  }
   await P.close();
 });
 
