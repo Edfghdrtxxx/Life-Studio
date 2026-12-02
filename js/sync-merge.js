@@ -953,12 +953,13 @@ PGRE.syncMerge = (function () {
   /* The data format of this build, written into every version it sends
      (js/sync.js). Raise it by one in the same change whenever what this build
      accepts or writes changes so that an older build could refuse it: validate
-     below, the types of store.defaults() it reads, or checkEnvelope in
-     js/sync.js. An older build then offers no way out over such a version,
-     which would overwrite the newer build's work on every device.
-     node tools/test-sync-format.js fails until the number is raised. A change
-     to how a version is sealed or packed, or to a size cap, is not protected
-     by this number: an older build cannot read the envelope. */
+     below and what it reads (SPEC, Q_FIELDS, T_FIELDS, M_FIELDS, ...), the
+     types of store.defaults() it reads, or unseal in js/sync.js and what it
+     reaches. An older build then takes nothing in from such a version and
+     offers no way out over it, which would overwrite the newer build's work on
+     every device. node tools/test-sync-format.js fails until the number is
+     raised. A change to how a version is sealed or packed, or to a size cap, is
+     not protected by this number: an older build cannot read the envelope. */
   var FORMAT = 1;
 
   function scan(root) {

@@ -78,16 +78,17 @@ PGRE.pwa = (function () {
 
   // Ask the site now whether a newer build is out, and wait for the answer. 'none':
   // the look finished, found no newer build, and this page runs the build in use;
-  // 'ready': an update waits; 'unknown': no answer within the time limit, the look
-  // failed, the site serves the build that this device took back because it did not
-  // start (a newer build all the same), or this page is not the build in use (another
-  // tab started an update, or the copy was made anew): a new start of the app helps.
+  // 'ready': an update waits; 'barred': the site serves the build that this device
+  // took back because it did not start (a newer build all the same; the Library page
+  // can offer it again); 'unknown': no answer within the time limit, the look failed,
+  // or this page is not the build in use (another tab started an update, or the copy
+  // was made anew): a new start of the app helps. Only 'none' means "no newer build".
   // Sync asks before it offers to overwrite a version whose writer it cannot read
   // (js/sync.js).
   function checkForUpdate() {
     return ask({ type: 'check' }, CHECK_LIMIT).then(function (out) {
       if (out.result === 'ready') return 'ready';
-      if (out.result === 'barred') return 'unknown';   // the site serves the build this device took back
+      if (out.result === 'barred') return 'barred';
       if (out.result !== 'same') return 'unknown';
       // 'same' also when an update waits already: the site is the waiting version.
       return ask({ type: 'status' }).then(function (s) {

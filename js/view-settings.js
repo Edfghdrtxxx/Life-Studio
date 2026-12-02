@@ -257,22 +257,41 @@ PGRE.views.settings = (function () {
   /* The newest synced version does not open here (st.unreadable), or it
      opened but this build cannot use it (st.unusable). One that names a newer
      data format (st.newer) was written by a newer build: no way out, only an
-     update. With the offline layer (https, the installed app) a reload keeps
-     the present version: only "Update now" starts a waiting one. So an update
-     comes first. Where the writer cannot be read (st.unreadable, or no
-     envelope: st.checkFirst), the way out also waits until the layer looked at
-     the site, and the look finished and found no newer build (`ready` false;
-     null: no answer yet; 'failed': the look failed or did not answer). On
-     file:// a reload loads the newer files, but nothing there can tell whether
-     a newer build exists: no way out over content that is no envelope. */
+     update. One that names an older format (st.older) was written by an older
+     build: an update of that device first; the way out only behind a further
+     step and a warning, since it replaces that device's newest work. With the
+     offline layer (https, the installed app) a reload keeps the present
+     version: only "Update now" starts a waiting one. So an update comes first.
+     Where the writer cannot be read (st.unreadable, or no envelope:
+     st.checkFirst), the way out also waits until the layer looked at the site,
+     and the look finished and found no newer build (`ready` false; null: no
+     answer yet; 'failed': the look failed or did not answer; 'barred': the
+     site serves a newer build that did not start here). On file:// a reload
+     loads the newer files, but nothing there can tell whether a newer build
+     exists: no way out over content that is no envelope. */
+  var BARRED = '<p class="meta">A newer version of Life Studio did not start on this device, so the app went back to ' +
+    'this version. The Library page can offer it again. Sync then looks again.</p>';
   function syncStuckHTML(st, ready) {
     var layer = !!(PGRE.pwa && PGRE.pwa.enabled), look = !!(st.unreadable || st.checkFirst);
+    if (st.older) {
+      return '<p class="meta">Another device runs an older version of Life Studio. It wrote the newest synced version, ' +
+          'and this version cannot use what is in it.</p>' +
+        '<p class="meta">Update Life Studio on that device first. What it sends after the update comes from the newer ' +
+          'version, and this device takes it in by itself.</p>' +
+        (st.canRescue
+          ? '<details><summary>That device cannot be updated</summary>' +
+              '<p class="meta">Then you can use this device&rsquo;s data everywhere. The newest work of the device with the ' +
+                'older version is replaced: that device keeps it only in a safety copy.</p>' +
+              '<div class="btn-row">' + syncButton('rescue', 'Use this device&rsquo;s data everywhere') + '</div></details>'
+          : '');
+    }
     if (st.newer) {
       return '<p class="meta">The newest synced version was written by a newer version of Life Studio. This version ' +
           'cannot use what is in it.</p>' +
         (layer && ready === true
           ? '<p class="meta">An update of Life Studio is waiting on this device. Update first. Sync then looks again.</p>' +
             '<div class="btn-row">' + syncButton('update', 'Update now', 'btn-primary') + '</div>'
+          : layer && ready === 'barred' ? BARRED
           : '<p class="meta">Update Life Studio on this device' + (layer
             ? '. When the update has arrived, &ldquo;Update now&rdquo; appears here.'
             : ': update the files of this copy, then reload this page.') + ' Sync then looks again.</p>') +
@@ -301,6 +320,8 @@ PGRE.views.settings = (function () {
         '<div class="btn-row">' + syncButton('update', 'Update now', 'btn-primary') + '</div>';
     } else if (ready === false) {
       html += '<p class="meta">No update of Life Studio is waiting on this device.</p>';
+    } else if (ready === 'barred') {
+      html += BARRED;
     } else if (ready === 'failed') {
       html += '<p class="meta">This device could not check whether an update of Life Studio is waiting. ' +
         'Close the app and open it again, then look here again.</p>';
@@ -381,7 +402,7 @@ PGRE.views.settings = (function () {
       if (asking || (ready !== null && Date.now() - askedAt < 60000)) return;
       asking = true;
       Promise.resolve().then(function () { return PGRE.pwa.checkForUpdate(); }).then(function (r) {
-        return r === 'ready' ? true : r === 'none' ? false : 'failed';
+        return r === 'ready' ? true : r === 'none' ? false : r === 'barred' ? 'barred' : 'failed';
       }, function () { return 'failed'; }).then(function (r) {
         asking = false;
         askedAt = Date.now();
@@ -396,9 +417,9 @@ PGRE.views.settings = (function () {
       line.textContent = st.line;
       if (passing && !st.waiting && !st.working) say('');   // the connection is back
       if (!st.unreadable && !st.unusable) ready = null;
-      else if (PGRE.pwa && PGRE.pwa.enabled) askUpdate();
+      else if (!st.older && PGRE.pwa && PGRE.pwa.enabled) askUpdate();   // an older writer: an update here does not help
       var key = JSON.stringify([st.supported, st.connected, st.mode, st.canShow, st.emptyHere, st.here, st.there,
-        !!st.unreadable, !!st.canRescue, !!st.unusable, !!st.newer, !!st.checkFirst, ready]);
+        !!st.unreadable, !!st.canRescue, !!st.unusable, !!st.newer, !!st.older, !!st.checkFirst, ready]);
       if (key !== drawn) {
         drawn = key;
         body.innerHTML = syncBodyHTML(st, ready);
@@ -470,6 +491,8 @@ PGRE.views.settings = (function () {
       },
       rescue: function () {
         if (!confirm('Make the data on this device the synced data for all your devices?\n\n' +
+          (PGRE.sync.status().older ? 'Another device runs an older version of Life Studio and wrote the newest synced ' +
+            'version. Its newest work is replaced: that device keeps it only in a safety copy.\n\n' : '') +
           'The synced data on GitHub becomes the data of this device. Each other device replaces its data with it ' +
           'on its next sync, after it keeps a safety copy of its own data.\n\n' +
           'The version that cannot be used here stays in your GitHub repository until 30 newer versions exist. ' +

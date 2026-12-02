@@ -1645,7 +1645,8 @@ test('a malicious state is refused and changes nothing', async function () {
   for (var name of Object.keys(cases)) {
     P.hub.putVersion(2, await forge(P.code, 2, cases[name]));
     var r = await P.a.sync();
-    check(name + ': refused', /^error: .*(not a study state|could not be opened)/.test(r), r);
+    check(name + ': refused', (name === 'other format'   // another envelope layout counts as a newer format
+      ? /^error: A newer version of Life Studio wrote the synced data/ : /^error: .*(not a study state|could not be opened)/).test(r), r);
     eq(name + ': nothing changed', canon(await P.a.disk()), before);
     check(name + ': no pollution', await P.a.ev('({}).polluted === undefined'));
     P.hub.removeVersion(2);
@@ -2422,13 +2423,15 @@ test('the way out is refused on a paused device, and Settings does not offer it 
 /* The offline layer of the phone app, as a stand-in: an update waits or not,
    and whether its answer came. The look at the site (checkForUpdate) also
    finds a newer build that is not downloaded yet (__pwaFound), which info()
-   does not know of. pwa.js, loaded later, cannot replace it. */
+   does not know of; or it finds that the site serves the build that this
+   device took back because it did not start (__pwaBarred). pwa.js, loaded
+   later, cannot replace it. */
 var PWA_DOUBLE = '(function () { window.PGRE = window.PGRE || {}; window.__pwaReady = true; window.__pwaHold = false; window.__applied = 0; window.__checks = 0;' +
   ' var fake = { enabled: true, installedApp: true,' +
   ' info: function () { if (window.__pwaHold) return new Promise(function () {}); if (window.__pwaFail) return Promise.reject(new Error("no answer"));' +
   ' return Promise.resolve({ pack: null, lost: false, app: null, kept: "unknown", barred: false, updateReady: !!window.__pwaReady }); },' +
   ' checkForUpdate: function () { window.__checks++; if (window.__pwaHold) return new Promise(function () {}); if (window.__pwaFail) return Promise.reject(new Error("no answer"));' +
-  ' return Promise.resolve(window.__pwaReady || window.__pwaFound ? "ready" : "none"); },' +
+  ' return Promise.resolve(window.__pwaBarred ? "barred" : window.__pwaReady || window.__pwaFound ? "ready" : "none"); },' +
   ' applyUpdate: function () { window.__applied++; return Promise.resolve(); } };' +
   ' Object.defineProperty(window.PGRE, "pwa", { get: function () { return fake; }, set: function () {}, configurable: true }); })();';
 
@@ -2503,10 +2506,12 @@ test('a version that opens but that this version of Life Studio cannot use: no w
   for (var t of tries) {
     P.hub.putVersion(2, t[1]);
     var r = await P.a.sync();
-    check(t[0] + ': it opened, but this version cannot use it', /opened with the key of this device/.test(r) &&
-      /cannot use what is in it/.test(r) && /updating Life Studio on this device and on your other devices may help/.test(r), r);
+    check(t[0] + ': it opened, but this version cannot use it', t === tries[0]
+      // a newer format stops before the checks: the reason is in the test of the format
+      ? /newer version of Life Studio wrote the synced data/.test(r) && /takes nothing in and sends nothing/.test(r)
+      : /opened with the key of this device/.test(r) && /cannot use what is in it/.test(r) &&
+        /updating Life Studio on this device and on your other devices may help/.test(r), r);
     check(t[0] + ': not called damaged', !/could not be opened|damaged/.test(r), r);
-    if (t === tries[0]) check('the reason names the record', /attempts, row 3, field correct/.test(r), r);
     var st = await P.a.status();
     eq(t[0] + ': its own code', st.error, 'unusable');
     check(t[0] + ': no way out', !st.canRescue && !st.unreadable, st);
@@ -2681,7 +2686,8 @@ test('an unusable newest version that names its format: no way out over a newer 
   await unusableAt(2, mine + 1);
   for (var d of devices) {
     var r = await d[1].sync();
-    check(d[0] + ': it cannot use the version', /cannot use what is in it/.test(r), r);
+    check(d[0] + ': it takes nothing in from the version', /newer version of Life Studio wrote the synced data/.test(r) &&
+      /takes nothing in and sends nothing/.test(r), r);
   }
   var writes = P.hub.writes();
   for (d of devices) {
@@ -2698,6 +2704,13 @@ test('an unusable newest version that names its format: no way out over a newer 
     check(d[0] + ': the way out is refused in plain words', /newer version of Life Studio/.test(r) && /Nothing was sent/.test(r), r);
   }
   eq('nothing was sent', P.hub.writes(), writes);
+  // A version that this build can use ends the stop. (A newer format below the
+  // newest version stops the way out: see its own test.)
+  var fine = JSON.parse(JSON.stringify(good));
+  fine.n = 3;
+  P.hub.putVersion(3, await forge(P.code, 3, JSON.stringify(fine)));
+  for (d of devices) eq(d[0] + ': a version it can use ends the stop', await d[1].sync(), 'ok');
+  eq('nothing was sent', P.hub.writes(), writes);
 
   // No format (a build before the field), then this format. The look at the site does not answer.
   await P.b.ev('window.__pwaHold = true; 1');
@@ -2707,6 +2720,7 @@ test('an unusable newest version that names its format: no way out over a newer 
     for (d of devices) {
       r = await d[1].sync();
       check(t[0] + ', ' + d[0] + ': it cannot use the version', /cannot use what is in it/.test(r), r);
+      check(t[0] + ', ' + d[0] + ': the reason names the record', /attempts, row 3, field correct/.test(r), r);
       st = await d[1].status();
       check(t[0] + ', ' + d[0] + ': the way out, without an update check', st.unusable === true && !st.newer && st.canRescue === true, st);
       await settingsAgain(d[1]);
@@ -2724,6 +2738,175 @@ test('an unusable newest version that names its format: no way out over a newer 
   eq('device 1 syncs', await P.a.sync(), 'ok');
   await P.a.until('PGRE.store.state._sync && PGRE.store.state._sync.gen === ' + env.gen, 'device 1 to take the new start');
   eq('after the way out', numbers(await settled(P, 'after the way out')), want);
+  await P.close();
+});
+
+/* A newer build on this device, as a stand-in: data format `f`, and checks
+   that refuse a note with the words "old shape", which the older build writes. */
+function newerBuild(f) {
+  return '(function () { var M = PGRE.syncMerge, v = M.validate; M.FORMAT = ' + f + ';' +
+    ' M.validate = function (st) { return v(st) || (JSON.stringify(st && st.notes || {}).indexOf("old shape") >= 0 ? "notes (an older shape)" : null); };' +
+    ' return 1; })()';
+}
+
+/* Every version that opens names the format of its writer. A newer one: this
+   build may not know its rules, even where its checks pass. It takes nothing
+   in and sends nothing until it is updated. */
+test('a version that this build could use but that names a newer format: not taken in, nothing sent, until an update', async function () {
+  var P = await pair();
+  var from = numbers(await P.a.live());
+  var mine = await P.a.ev('PGRE.syncMerge.FORMAT');
+  await P.a.ev(newerBuild(mine + 1));
+  await P.a.ev(ACT.answer('q0', true));
+  await P.a.ev(ACT.study(120));
+  await ok(P.a);
+  var sent = numbers(await P.a.live());
+  eq('device 1 wrote version 2 in the newer format', (await openVersion(P.hub, P.code, 2)).format, mine + 1);
+  await P.b.ev(ACT.answer('q1', true));
+  var own = numbers(await P.b.live()), writes = P.hub.writes();
+  for (var i = 1; i <= 2; i++) {
+    var r = await P.b.sync();
+    check('round ' + i + ': device 2 stops, a newer version of Life Studio wrote it', /newer version of Life Studio/.test(r), r);
+  }
+  eq('device 2 took nothing in', numbers(await P.b.live()), own);
+  eq('device 2 still holds the version it agreed on', (await P.b.disk())._sync.n, 1);
+  eq('device 2 sent nothing', P.hub.writes(), writes);
+  var st = await P.b.status();
+  check('device 2: no way out', st.newer === true && !st.canRescue, st);
+  await P.b.go('#/settings');
+  await P.b.until('/written by a newer version/.test(document.querySelector("#sync-card").textContent)', 'device 2: the explanation');
+  check('device 2: Settings says to update, and that this device sends nothing until then',
+    /Update Life Studio on this device/.test(await P.b.text('#sync-card')) && /sends nothing/.test(await P.b.text('#sync-card')));
+  await P.b.go('#/');
+  // The update: device 2 runs the newer build too.
+  await P.b.ev(newerBuild(mine + 1));
+  eq('after the update device 2 syncs', await P.b.sync(), 'ok');
+  eq('nothing lost, nothing counted twice', numbers(await settled(P, 'after the update')), sum(from, sent, own));
+  await P.close();
+});
+
+/* A newer build with stricter checks refuses what an older build sends, and
+   that version names the older format. The way out there would replace the
+   work of the older device: Settings says to update that device first, and
+   offers the way out only behind a further step and a warning. Once used, the
+   older device takes nothing in and sends nothing (the new start names a newer
+   format), so it cannot write its old shape again: the loop does not go round.
+   Its work goes into one safety copy when it is updated, and stays there. */
+test('a newer build that cannot use what an older one sends: update that device first, the way out behind a warning, no loop', async function () {
+  var P = await pair();
+  var mine = await P.a.ev('PGRE.syncMerge.FORMAT');
+  await P.a.ev(newerBuild(mine + 1));
+  await P.b.ev(ACT.answer('q1', true));
+  await P.b.ev(ACT.note('q41', 'old shape 1'));
+  await ok(P.b);
+  var r = await P.a.sync();
+  check('device 1 cannot use what device 2 sent', /cannot use what is in it/.test(r), r);
+  var st = await P.a.status();
+  check('it names an older format', st.unusable === true && st.older === true && !st.newer && st.canRescue === true, st);
+  await P.a.go('#/settings');
+  await P.a.until('/runs an older version/.test(document.querySelector("#sync-card").textContent)', 'device 1: the explanation');
+  var words = await P.a.text('#sync-card');
+  check('device 1: another device runs an older version, update it first',
+    /Another device runs an older version of Life Studio/.test(words) && /Update Life Studio on that device first/.test(words), words);
+  check('device 1: the way out only behind a further step',
+    await P.a.ev('document.querySelectorAll(\'[data-sync="rescue"]\').length === 1 && !!document.querySelector(\'#sync-card details:not([open]) [data-sync="rescue"]\')'), words);
+  check('device 1: it says what the way out costs', /replaced/.test(words) && /only in a safety copy/.test(words), words);
+  // The user takes the way out all the same.
+  await P.a.ev('document.querySelector("#sync-card details").open = true; 1');
+  await wayOut(P.a, 'device 1 to send its data');
+  var asked = P.A.dialogs.slice(-1)[0] || '';
+  check('the confirmation: the newest work of the older device is replaced and kept only in a safety copy there',
+    /older version of Life Studio/.test(asked) && /replaced/.test(asked) && /only in a safety copy/.test(asked), P.A.dialogs);
+  var top = P.hub.versions().slice(-1)[0], env = await openVersion(P.hub, P.code, top);
+  check('a new start in the newer format', env.rescue === true && env.format === mine + 1, [env.rescue, env.format]);
+  var start = numbers(env.state);
+  // Device 2, older build, studies on and writes its old shape again: it sends nothing.
+  var copies = await storedCopies(P.b);
+  for (var i = 2; i <= 4; i++) {
+    await P.b.ev(ACT.answer('q' + (58 + i), true));
+    await P.b.ev(ACT.note('q' + (68 + i), 'old shape ' + i));
+    var writes = P.hub.writes();
+    r = await P.b.sync();
+    check('round ' + i + ': device 2 stops, a newer version wrote the synced data', /newer version of Life Studio/.test(r), r);
+    eq('round ' + i + ': device 2 sent nothing', P.hub.writes(), writes);
+  }
+  st = await P.b.status();
+  check('device 2: no way out', st.newer === true && !st.canRescue, st);
+  eq('device 2 made no safety copy yet', (await storedCopies(P.b)).length, copies.length);
+  var work = (await P.b.live()).attempts.length;
+  // Device 2 is updated: it takes the new start and keeps one copy of its work.
+  await P.b.ev(newerBuild(mine + 1));
+  eq('device 2 syncs after the update', await P.b.sync(), 'ok');
+  var list = await storedCopies(P.b), made = list.filter(function (c) {
+    return !copies.some(function (o) { return o.id === c.id; });
+  });
+  eq('one safety copy', made.length, 1);
+  check('it holds all the work of device 2 and counts as own work', made[0] && made[0].own !== false && made[0].answers === work, made);
+  eq('device 2 holds the new start', numbers(await P.b.live()), start);
+  // Later rounds: no new start, and the copy stays.
+  await P.a.ev(ACT.answer('q8', true));
+  await ok(P.a);
+  await P.b.ev(ACT.answer('q50', true));
+  await settled(P, 'after the update');
+  eq('no further new start', (await openVersion(P.hub, P.code, P.hub.versions().slice(-1)[0])).gen, env.gen);
+  check('the copy with the work of device 2 is still there', (await storedCopies(P.b)).some(function (c) { return c.id === made[0].id; }));
+  await P.close();
+});
+
+/* A lower version that names a newer format proves that a newer build
+   exists: the way out stops there. */
+test('the way out stops at a lower version that names a newer format', async function () {
+  var P = await pair();
+  var good = await openVersion(P.hub, P.code, 1), mine = good.format;
+  var v = JSON.parse(JSON.stringify(good));
+  v.n = 2;
+  v.format = mine + 1;
+  P.hub.putVersion(2, await forge(P.code, 2, JSON.stringify(v)));
+  v = JSON.parse(JSON.stringify(good));
+  v.n = 3;
+  v.state.attempts[3].correct = 'another kind of answer';
+  P.hub.putVersion(3, await forge(P.code, 3, JSON.stringify(v)));
+  var r = await P.b.sync();
+  check('device 2 cannot use the newest version', /cannot use what is in it/.test(r), r);
+  var st = await P.b.status();
+  check('it names this format: the way out at once', st.canRescue === true && !st.newer && !st.older, st);
+  var writes = P.hub.writes();
+  r = await P.b.ev(TRY_RESCUE);
+  check('the way out stops at the version below: a newer version of Life Studio wrote it',
+    /newer version of Life Studio/.test(r) && /Nothing was sent/.test(r), r);
+  eq('nothing was sent', P.hub.writes(), writes);
+  await P.close();
+});
+
+/* The site serves the build that this device took back because it did not
+   start. Closing the app does not help, and no update arrives: Settings says
+   what happened and where it can be offered again. */
+test('the site serves a newer build that did not start here: Settings says so, and where to offer it again', async function () {
+  var P = await pair({ init2: PWA_DOUBLE + 'window.__pwaReady = false; window.__pwaBarred = true;' });
+  var good = await openVersion(P.hub, P.code, 1), mine = good.format;
+  P.hub.putVersion(2, await forge(P.code, 2, '{"v":1,'));   // no envelope: the way out waits for the update check
+  var r = await P.b.sync();
+  check('device 2 cannot use it', /cannot use what is in it/.test(r), r);
+  await P.b.go('#/settings');
+  await P.b.until('/did not start on this device/.test(document.querySelector("#sync-card").textContent)', 'device 2: the explanation');
+  var words = await P.b.text('#sync-card');
+  check('it says that a newer version did not start here, and that the Library page can offer it again',
+    /newer version of Life Studio did not start on this device/.test(words) && /Library page/.test(words) && !/Close the app/.test(words), words);
+  check('no way out', !(await P.b.ev(RESCUE_BUTTON)), words);
+  r = await P.b.ev(TRY_RESCUE);
+  check('the way out is refused for the same reason', /did not start on this device/.test(r) && /Nothing was sent/.test(r), r);
+  // A version of a newer format: no promise that "Update now" appears.
+  var v = JSON.parse(JSON.stringify(good));
+  v.n = 3;
+  v.format = mine + 1;
+  P.hub.putVersion(3, await forge(P.code, 3, JSON.stringify(v)));
+  r = await P.b.sync();
+  check('a newer version wrote the next one', /newer version of Life Studio/.test(r), r);
+  await settingsAgain(P.b);
+  await P.b.until('/written by a newer version/.test(document.querySelector("#sync-card").textContent)', 'device 2: the explanation');
+  await P.b.until('/did not start on this device/.test(document.querySelector("#sync-card").textContent)', 'device 2: the barred build');
+  words = await P.b.text('#sync-card');
+  check('it does not promise "Update now"; it names the Library page', !/appears here/.test(words) && /Library page/.test(words), words);
   await P.close();
 });
 
