@@ -586,6 +586,27 @@ PGRE.store = {
   tombstone: function (map, key) {
     var t = this.state.tombstones || (this.state.tombstones = {});
     (t[map] || (t[map] = {}))[key] = new Date().toISOString();
+    if (map === 'userCards') this._dropDeadUserCards();
+  },
+
+  /* Where an id absent from the deck is kept (formulaDeck, 'contentFile'), a
+     deleted card of the student's own is known to be gone: it leaves today's
+     list and the saved session here. */
+  _dropDeadUserCards: function () {
+    var st = this.state, dead = st.tombstones && st.tombstones.userCards, changed = false;
+    if (!dead || !(PGRE.pwa && PGRE.pwa.enabled)) return false;
+    function gone(id) {
+      return Object.prototype.hasOwnProperty.call(dead, id) &&
+        !(st.userCards && Object.prototype.hasOwnProperty.call(st.userCards, id));
+    }
+    [[st.formulaDay, 'reviewIds'], [st.formulaDay, 'newIds'], [st.formulaDay, 'softIds'],
+      [st.formulaStudy, 'queueIds']].forEach(function (p) {
+      var list = p[0] && p[0][p[1]];
+      if (!Array.isArray(list) || !list.some(gone)) return;
+      p[0][p[1]] = list.filter(function (id) { return !gone(id); });
+      changed = true;
+    });
+    return changed;
   },
   untombstone: function (map, key) {
     var t = this.state.tombstones && this.state.tombstones[map];
@@ -777,6 +798,7 @@ PGRE.store = {
     } else if (this._normalizeFormulaDayArrays(st.formulaDay, st.cards).changed) {
       changed = true;
     }
+    if (this._dropDeadUserCards()) changed = true;
     // Pins saved before softHold existed get the hold here, so the study
     // Undo snapshot (taken before gradeCard) still carries it. A card
     // already studied today is left alone: stamping it would put the card
@@ -838,22 +860,86 @@ PGRE.store = {
     if (!disk || typeof disk !== 'object' || !this.state) return;
     var diskEpoch = disk._epoch || 0, liveEpoch = this.state._epoch || 0;
     if (diskEpoch > liveEpoch) {
+      var adopted = disk._sync ? JSON.stringify(disk) : null;
       this.state = disk;
       this.migrate();
+      if (adopted) this._noteTab(disk._sync, adopted);
     } else if (diskEpoch === liveEpoch) {
-      if ((disk._rev || 0) > (this.state._rev || 0)) this._mergeFromDisk(disk);
-      else return; // stale or own echo — nothing to absorb
+      if (!((disk._rev || 0) > (this.state._rev || 0))) return; // stale or own echo — nothing to absorb
+      if (disk._sync || this.state._sync) this._mergeSyncedTab(disk);
+      else this._mergeFromDisk(disk);
     } else {
       return; // our epoch is ahead; disk is pre-reset leftovers
     }
     this.state._rev = Math.max(this.state._rev || 0, disk._rev || 0);
     try { this.normalizeRecallState(); } catch (eNorm) { /* nested repair must not break adopt */ }
-    // timer.js owns PGRE.onStateAdopted (single assignment). Subscribers
-    // coexist with that hook; neither replaces the other.
+    this._notifyAdopted();
+  },
+
+  /* Sync between devices (js/sync.js) keeps `_sync` in the state: what this
+     device last agreed on with the other devices. It is only true together
+     with the counters of the same write. The merge above takes the maximum of
+     a counter: a tab that still shows an older number plus its own change
+     would keep the number the other devices sent and lose its own change, so
+     tabs of a synced browser merge three-way (js/sync-merge.js). That needs
+     the newest text both tabs were made from: `_sync.w` lists the newest
+     writes a text was made from, `_tabTexts` the last texts of this tab. */
+  _mergeSyncedTab: function (disk) {
+    var live = this.state, text = JSON.stringify(disk);
+    if (!PGRE.syncMerge) {
+      this._mergeFromDisk(disk);
+      delete live._sync; // no agreement is safe (the device joins again); a wrong one is not
+      return;
+    }
+    PGRE.syncMerge.mergeTabs(live, disk, this._tabTexts || []);
+    this._noteTab(disk._sync, text);
+  },
+
+  _tabTexts: null, // session-only: the last texts this tab wrote or read
+
+  /* Several, because rollback() goes back to an older one, and because two
+     tabs that write in the same instant only share an older one. */
+  _noteTab: function (sync, text) {
+    if (!sync || !sync.w) return;
+    this._tabTexts = (this._tabTexts || []).concat([{ w: sync.w[0], line: sync.w, text: text }]).slice(-8);
+  },
+
+  _stampWrite: function (sync) {
+    var out = {};
+    for (var k in sync) if (Object.prototype.hasOwnProperty.call(sync, k)) out[k] = sync[k];
+    out.w = [Math.random().toString(36).slice(2, 8)].concat(Array.isArray(sync.w) ? sync.w : []).slice(0, 64);
+    return out;
+  },
+
+  /* The state, or its text, without what belongs to this device's sync. For
+     every copy that leaves the browser (export, disk backup). */
+  withoutSync: function (st) {
+    if (!st || !Object.prototype.hasOwnProperty.call(st, '_sync')) return st;
+    var out = {};
+    for (var k in st) if (Object.prototype.hasOwnProperty.call(st, k) && k !== '_sync') out[k] = st[k];
+    return out;
+  },
+  withoutSyncText: function (text) {
+    if (typeof text !== 'string' || text.indexOf('"_sync"') === -1) return text;
+    try { return JSON.stringify(this.withoutSync(JSON.parse(text))); } catch (e) { return text; }
+  },
+
+  /* A deliberate wipe or restore must not reach the other devices by itself:
+     the state then holds this mark instead of an agreement, and Settings asks
+     what should happen. `prev` is the `_sync` of the state before. */
+  _pausedSync: function (prev) {
+    if (!prev || !(prev.base || prev.paused)) return null;
+    return { v: 1, dev: prev.dev, n: prev.n, seen: prev.seen, gen: prev.gen, w: prev.w, paused: 'wipe' };
+  },
+
+  /* timer.js owns PGRE.onStateAdopted (single assignment). Subscribers
+     coexist with that hook; neither replaces the other. quiet: repaint the
+     clock only, leave the page the student is working on alone. */
+  _notifyAdopted: function (quiet) {
     if (typeof PGRE.onStateAdopted === 'function') {
       try { PGRE.onStateAdopted(); } catch (e) { /* repaint hook must not break persist */ }
     }
-    var subs = PGRE._stateAdoptedSubs;
+    var subs = quiet ? null : PGRE._stateAdoptedSubs;
     if (subs && subs.length) {
       for (var si = 0; si < subs.length; si++) {
         try { if (typeof subs[si] === 'function') subs[si](); } catch (eSub) { /* one listener must not block the rest */ }
@@ -893,6 +979,7 @@ PGRE.store = {
       if (raw && (!this.state || typeof this.state !== 'object' || Array.isArray(this.state))) {
         throw new Error('State is not an object');
       }
+      this._noteTab(this.state._sync, raw);
     } catch (e) {
       console.warn('State unreadable, starting fresh.', e);
       this._stashCorrupt(raw);
@@ -1005,13 +1092,30 @@ PGRE.store = {
       // _rev and merges it.
       var nextRev = (this.state._rev || 0) + 1;
       this.state._rev = nextRev;
-      var blob;
+      // `blob` is what this browser keeps; `clean` is the same without what
+      // belongs to this device's sync. Without sync they are one text.
+      if (this.state._sync && PGRE.sync && !PGRE.sync.owns(this.state._sync)) delete this.state._sync;
+      var sync = this.state._sync && this._stampWrite(this.state._sync);
+      var blob, clean;
       try {
-        blob = JSON.stringify(this.state);
-        localStorage.setItem(this.KEY, blob);
+        clean = JSON.stringify(this.withoutSync(this.state));
+        blob = sync ? clean.slice(0, -1) + ',"_sync":' + JSON.stringify(sync) + '}' : clean;
+        try {
+          localStorage.setItem(this.KEY, blob);
+        } catch (full) {
+          // A phone has room for about 2.6 million characters: the extra
+          // browser copy gives way to the study data itself.
+          if (!sync) throw full;
+          localStorage.removeItem(this.KEY + '-backup');
+          localStorage.setItem(this.KEY, blob);
+        }
       } catch (we) {
         this.state._rev = nextRev - 1;
         throw we;
+      }
+      if (sync) {
+        this.state._sync = sync;
+        this._noteTab(sync, blob);
       }
       if (this._persistFailed) {
         this._persistFailed = false;
@@ -1022,14 +1126,17 @@ PGRE.store = {
         && PGRE.backup.hasVerifiedSnapshot();
       if (!diskVerified && this.state._rev % 20 === 0) {
         try {
-          localStorage.setItem(this.KEY + '-backup', blob);
+          localStorage.setItem(this.KEY + '-backup', clean);
         } catch (be) { /* browser copy is best-effort — do not flip _persistFailed */ }
       }
       try {
         if (PGRE.backup && typeof PGRE.backup.noteCommitted === 'function') {
-          PGRE.backup.noteCommitted(blob);
+          PGRE.backup.noteCommitted(clean);
         }
       } catch (snapErr) { /* disk backup is best-effort — do not flip _persistFailed */ }
+      try {
+        if (PGRE.sync) PGRE.sync.noteSaved();
+      } catch (syncErr) { /* sync is best-effort — do not flip _persistFailed */ }
       return true;
     } catch (e) {
       console.error('Could not persist state', e);
@@ -1079,14 +1186,26 @@ PGRE.store = {
 
   reset: function () {
     var epoch = this._maxEpoch() + 1;
+    var paused = this._pausedSync(this.state && this.state._sync);
+    var markers = paused && this.state.migrations;
     this.state = this.defaults();
     this.state._epoch = epoch; // higher epoch forces siblings to adopt wholesale
     this.state._rev = 0;
+    if (paused) {
+      this.state._sync = paused;
+      // Without its one-shot markers the next load() would wipe the cards once
+      // more, also the ones the other devices get from here.
+      if (markers && typeof markers === 'object') this.state.migrations = markers;
+    }
     this.save();
   },
 
   resetFormulaCards: function () {
     if (!this.state) return;
+    if (this.state._sync) {
+      this.state._sync = this._pausedSync(this.state._sync);
+      if (!this.state._sync) delete this.state._sync;
+    }
     this.state.cards = {};
     this.state.cardReviews = [];
     this.state.formulaDay = null;
@@ -1180,7 +1299,7 @@ PGRE.store = {
   },
 
   exportJSON: function () {
-    return JSON.stringify(this.state, null, 2);
+    return JSON.stringify(this.withoutSync(this.state), null, 2);
   },
 
   importJSON: function (text) {
@@ -1197,6 +1316,10 @@ PGRE.store = {
       if (Array.isArray(d[k]) ? !Array.isArray(obj[k]) : (isObj(d[k]) && !isObj(obj[k]))) throw err;
     }
     var prev = this.state; // keep the live state so a failed migrate rolls back
+    // Another device's agreement in the file means nothing here.
+    delete obj._sync;
+    var paused = this._pausedSync(prev && prev._sync);
+    if (paused) obj._sync = paused;
     this.state = obj;
     // a restore replaces the dataset wholesale — bump epoch past live, disk,
     // and the imported blob so sibling tabs adopt instead of merging back
@@ -1422,6 +1545,10 @@ PGRE.formulaDeck = function () {
     if (sources.formulas !== 'present') missing.push('formulas');
     if (sources.bookLists !== 'present') missing.push('bookLists');
     if (indexedDB === 'unavailable' || indexedDB === 'error') missing.push('indexedDB');
+    // A device with an imported question file: the file can be older than the
+    // Mac's bank, so a card absent here may exist. Its id must not leave
+    // today's list, which the devices share.
+    if (PGRE.pwa && PGRE.pwa.enabled) missing.push('contentFile');
     PGRE.formulaDeckStatus = {
       sources: sources,
       missing: missing,

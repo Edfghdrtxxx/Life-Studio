@@ -12,6 +12,15 @@ window.PGRE = window.PGRE || {};
   var lastPushAt = 0;
   var pendingPush = null;
 
+  /* The Mac's local helper answers only on the Mac itself: the file:// page
+     and a page served from this computer. A phone can never reach it, so the
+     callers (this file, js/study-sources.js) do not ask there. */
+  PGRE.localHelperAvailable = function () {
+    var l = window.location;
+    return !l || l.protocol === 'file:' ||
+      l.hostname === 'localhost' || l.hostname === '127.0.0.1';
+  };
+
   function nonNegative(value) {
     return (typeof value === 'number' && isFinite(value)) ? Math.max(0, value) : 0;
   }
@@ -294,6 +303,7 @@ window.PGRE = window.PGRE || {};
   }
 
   PGRE.pushStatus = function () {
+    if (!PGRE.localHelperAvailable()) return Promise.resolve(false);
     var wait = PUSH_INTERVAL_MS - (Date.now() - lastPushAt);
     if (wait <= 0) {
       if (pendingPush !== null) {

@@ -169,6 +169,11 @@ PGRE.studySources = (function () {
       }
       return result;
     };
+    // Away from the Mac there is no helper to ask (js/status.js); an endpoint
+    // set on purpose is still asked.
+    if (url() === DEFAULT_URL && PGRE.localHelperAvailable && !PGRE.localHelperAvailable()) {
+      return Promise.resolve(finish());
+    }
     try {
       var req;
       if (typeof window.AbortController === 'function') {

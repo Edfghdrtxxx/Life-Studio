@@ -26,6 +26,14 @@ PGRE.views.wiki = (function () {
       return '<div class="card"><h2>Wiki</h2><p class="muted">No such wiki page.</p></div>';
     }
     var esc = PGRE.ui.esc;
+    // A web page may not open a file:// address: the frame stays empty and the
+    // button does nothing. Only the studio opened from its file can show it.
+    if (/^file:/.test(page.file) && window.location && window.location.protocol !== 'file:') {
+      return '<div class="card"><h2>' + esc(page.title) + '</h2>' +
+        '<p>This page is kept on your Mac. To read it, open Life Studio on the Mac from its ' +
+        'file (the address starts with <code>file://</code>).</p>' +
+        '<div class="btn-row"><a class="btn btn-ghost" href="#/">Back to Today</a></div></div>';
+    }
     var src = page.file + (params.sub2 ? '#' + encodeURIComponent(params.sub2) : '');
     return '<div class="wiki-head"><h2>' + esc(page.title) + '</h2>' +
         '<a class="btn btn-ghost btn-sm" href="' + esc(page.file) + '"' +

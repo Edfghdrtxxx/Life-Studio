@@ -2,7 +2,13 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Life Studio">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <title>Life Studio</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='80'>L</text></svg>">
   <!-- Every asset URL carries a ?v= cache-buster, including the three scripts
@@ -17,6 +23,7 @@
   <link rel="stylesheet" href="css/motion.css?v=20261003a">
   <link rel="stylesheet" href="css/life-studio.css?v=20261124c">
   <link rel="stylesheet" href="css/concepts.css?v=20261102a">
+  <link rel="stylesheet" href="css/mobile.css?v=20261201a">
   <link rel="stylesheet" href="vendor/katex/katex.min.css?v=20260916f">
 </head>
 <body>
@@ -172,12 +179,14 @@
 
   <!-- engine -->
   <script src="js/subjects.js?v=20261102c" defer></script>     <!-- Life Studio subject registry + cardSubject -->
-  <script src="js/store.js?v=20261124b" defer></script>
-  <script src="js/backup.js?v=20261108a" defer></script>
+  <script src="js/store.js?v=20261201a" defer></script>
+  <script src="js/sync-merge.js?v=20261201a" defer></script>  <!-- three-way merge between devices -->
+  <script src="js/sync.js?v=20261201a" defer></script>        <!-- encrypted sync through a private GitHub repository; inert unless configured -->
+  <script src="js/backup.js?v=20261201a" defer></script>
   <script src="js/srs.js?v=20261108a" defer></script>
   <script src="js/intensity.js?v=20261025a" defer></script> <!-- banded study-intensity feedback (dashboard card, practice summary, status payload) -->
-  <script src="js/status.js?v=20261025a" defer></script>
-  <script src="js/study-sources.js?v=20261103a" defer></script>  <!-- /study-sources reader: Maimemo + Obsidian via the status bridge -->
+  <script src="js/status.js?v=20261201a" defer></script>
+  <script src="js/study-sources.js?v=20261201a" defer></script>  <!-- /study-sources reader: Maimemo + Obsidian via the status bridge -->
   <script src="js/user-cards.js?v=20261102c" defer></script>  <!-- Life Studio: the student's own recall cards -->
   <script src="js/data-duplicates.js?v=20261025a" defer></script>  <!-- cross-form duplicate qids (ets2024 -> gr1777) -->
   <script src="js/bank.js?v=20261025a" defer></script>
@@ -191,10 +200,10 @@
   <script src="js/formula-checkin.js?v=20261020a" defer></script>  <!-- formula-recall daily check-in -->
   <script src="js/card-diagrams.js?v=20261027a" defer></script>  <!-- inline 3D recall-card diagrams, keyed by card id -->
   <script src="js/chart-tip.js?v=20260916f" defer></script>  <!-- delegated [data-tip] chart popover -->
-  <script src="js/term-tip.js?v=20261026a" defer></script>  <!-- underlines CARD_TERMS on card faces after typesetMath; hover popover -->
+  <script src="js/term-tip.js?v=20261201a" defer></script>  <!-- underlines CARD_TERMS on card faces after typesetMath; hover popover -->
 
-  <script src="js/view-dashboard.js?v=20261103a" defer></script>
-  <script src="js/view-subject.js?v=20261102f" defer></script>     <!-- subject home (Life Studio round 2) -->
+  <script src="js/view-dashboard.js?v=20261201a" defer></script>
+  <script src="js/view-subject.js?v=20261201a" defer></script>     <!-- subject home (Life Studio round 2) -->
   <script src="js/view-topic.js?v=20261025a" defer></script>
   <script src="js/view-practice.js?v=20261102d" defer></script>
   <script src="js/view-history.js?v=20261020p" defer></script>
@@ -203,16 +212,16 @@
   <script src="js/view-search.js?v=20261026a" defer></script>
   <script src="js/view-notes.js?v=20261025a" defer></script>
   <script src="js/view-mistakes.js?v=20261102d" defer></script>
-  <script src="js/view-formulas.js?v=20261124b" defer></script>
+  <script src="js/view-formulas.js?v=20261201a" defer></script>
   <script src="js/view-focus.js?v=20260921a" defer></script>        <!-- F5 focus page -->
   <script src="js/view-study-time.js?v=20261103a" defer></script>   <!-- dedicated study-time page -->
   <script src="js/view-achievements.js?v=20260925a" defer></script>
   <script src="js/view-plan.js?v=20261102d" defer></script>
   <script src="js/exam-engine.js?v=20261025a" defer></script>
   <script src="js/view-exam.js?v=20261102d" defer></script>
-  <script src="js/view-content.js?v=20261102d" defer></script>     <!-- Library view (PGRE.views.library) -->
-  <script src="js/view-settings.js?v=20261124b" defer></script>   <!-- Settings: theme picker (Life Studio) -->
-  <script src="js/view-wiki.js?v=20261107b" defer></script>        <!-- Wiki: framed vault pages (PGRE.WIKI_PAGES) -->
+  <script src="js/view-content.js?v=20261201a" defer></script>     <!-- Library view (PGRE.views.library) -->
+  <script src="js/view-settings.js?v=20261201a" defer></script>   <!-- Settings: theme picker (Life Studio) -->
+  <script src="js/view-wiki.js?v=20261201a" defer></script>        <!-- Wiki: framed vault pages (PGRE.WIKI_PAGES) -->
   <script src="js/visualizer-engine.js?v=20261102a" defer></script>
   <script src="js/visualizers/trio-g1.js?v=20260925b" defer></script>
   <script src="js/visualizers/trio-g2.js?v=20260925c" defer></script>
@@ -235,9 +244,10 @@
   <!-- shell -->
   <script src="js/sidebar-icons.js?v=20261105a" defer></script>
   <script src="js/session-park.js?v=20261004b" defer></script>
-  <script src="js/sidebar-search.js?v=20261012d" defer></script>  <!-- search box in the sidebar; PGRE.buildNav mounts it -->
+  <script src="js/sidebar-search.js?v=20261201a" defer></script>  <!-- search box in the sidebar; PGRE.buildNav mounts it -->
   <script src="js/star-sky.js?v=20261124b" defer></script>  <!-- Star chart theme: the moving layer behind the page -->
-  <script src="js/app.js?v=20261124c" defer></script>
+  <script src="js/pwa.js?v=20261201a" defer></script>  <!-- service worker registration (https / localhost only) -->
+  <script src="js/app.js?v=20261201a" defer></script>
   <!-- motion effects: runs after app.js and before DOMContentLoaded, so PGRE.motion exists before PGRE.boot runs -->
   <script src="js/motion.js?v=20261124b" defer></script>
 </body>

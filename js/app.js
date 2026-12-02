@@ -1634,6 +1634,7 @@ PGRE.boot = function () {
   window.addEventListener('hashchange', PGRE.route);
   PGRE.route();                 // first paint never waits on IndexedDB
   PGRE.contentDB.open();        // warm the connection in the background
+  if (PGRE.sync) PGRE.sync.start();   // does nothing unless a device was connected
 };
 
 window.addEventListener('unhandledrejection', function (e) {

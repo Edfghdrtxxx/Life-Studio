@@ -28,7 +28,6 @@ PGRE.views.formulas = (function () {
   var activeGame = null; // Match/Type/Quiz controller { onKey, stop } or null
   var studyFromFill = false;  // one-shot: dashboard CTA starts Study, not picker
   var studySeq = 0;
-  var sessionHeld = false;     // partial deck: do not shorten a saved session
   var lastDeckStatus = null;   // formulaDeckStatus from the load that filled `deck`
   var ROUND_SIZE = 10;   // F11: grade presses per round (every press counts)
   // Study-card recall clock: 2:00 down, then +m:ss overtime. RAM only.
@@ -380,6 +379,120 @@ PGRE.views.formulas = (function () {
     }
     return html;
   }
+
+  /* ——— Formulas that fit a phone ———
+     A finger has no comfortable way to read a formula that runs past its box.
+     On a touch screen, after typesetting (js/term-tip.js calls this), a
+     display formula wider than its box is made smaller, down to 60%. If that
+     is not enough, the labelled formula of a card gives way to the card's
+     plain one; if that does not fit either, the formula scrolls sideways and a
+     line under it says so. Every run starts from the normal size, so a turned
+     phone gets the labels and the size back. A mouse screen is left alone. */
+  var FIT_MIN = 0.6;
+  var fitting = false;
+
+  function touchScreen() {
+    return !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+  }
+
+  function tooWide(el) { return el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1; }
+
+  // Smaller until it fits, not below FIT_MIN. True when it fits. (Twice: the
+  // widths are whole pixels, so the first try can be one pixel short.)
+  function shrinkToFit(el) {
+    var size = 1;
+    for (var k = 0; k < 2 && tooWide(el); k++) {
+      size = Math.max(FIT_MIN, Math.floor(98 * size * el.clientWidth / el.scrollWidth) / 100);
+      el.style.fontSize = size * 100 + '%';
+    }
+    return !tooWide(el);
+  }
+
+  // The card's plain leading formula for a labelled one, or ''.
+  function plainFor(el) {
+    var tex = el.querySelector('annotation');
+    var holder = el.closest('[data-card-id]');
+    if (!tex || !holder || tex.textContent.indexOf('\\underbrace') < 0) return '';
+    var c = deckById(holder.getAttribute('data-card-id'));
+    var lead = c && c.braced && /^\s*\$\$[\s\S]*?\$\$/.exec(String(c.back));
+    return lead ? taggedBackHTML(c, lead[0]) : '';
+  }
+
+  function fitOne(el) {
+    if (shrinkToFit(el)) return;
+    var plain = plainFor(el), host, shown;
+    if (plain) {
+      host = document.createElement('div');
+      host.className = 'formula-plain';
+      host.innerHTML = plain;
+      el.parentNode.insertBefore(host, el.nextSibling);
+      PGRE.typesetMath(host);
+      el.style.display = 'none';
+      shown = host.querySelector('.katex-display');
+      if (shown && shrinkToFit(shown)) return;
+      host.parentNode.removeChild(host);
+      el.style.display = '';
+    }
+    if (!el.closest('.fcard, .fcard-back, .q-text, .solution')) return;   // a list row or a thumbnail has no room for it
+    host = document.createElement('div');
+    host.className = 'formula-hint muted';
+    host.textContent = 'Swipe the formula sideways to see all of it.';
+    el.parentNode.insertBefore(host, el.nextSibling);
+  }
+
+  // A formula in a sentence breaks between its parts and has no scroll bar of
+  // its own: a part wider than the line is cut. 1 when every part has room.
+  function lineShare(el) {
+    var box = el.closest('p, li, td, th, div');
+    if (!box || el.offsetWidth < box.clientWidth * 0.7) return 1;
+    var cs = getComputedStyle(box), widest = 1;
+    el.querySelectorAll('.katex-html > .base').forEach(function (b) {
+      widest = Math.max(widest, b.offsetWidth);
+    });
+    return Math.min(1,
+      (box.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)) / widest);
+  }
+
+  PGRE.fitFormulas = function (rootEl) {
+    if (fitting || !rootEl || !rootEl.querySelectorAll || !touchScreen()) return;
+    fitting = true;
+    try {
+      rootEl.querySelectorAll('.formula-plain, .formula-hint').forEach(function (n) {
+        n.parentNode.removeChild(n);
+      });
+      var all = Array.prototype.slice.call(rootEl.querySelectorAll('.katex-display'));
+      var inline = Array.prototype.filter.call(rootEl.querySelectorAll('.katex'), function (el) {
+        return !el.closest('.katex-display');
+      });
+      all.forEach(function (el) { el.style.fontSize = el.style.display = ''; });
+      inline.forEach(function (el) { el.style.fontSize = ''; });
+      all.filter(tooWide).forEach(fitOne);
+      inline.map(lineShare).forEach(function (s, k) {
+        if (s < 1) inline[k].style.fontSize = 121 * Math.max(FIT_MIN, s) + '%';   // KaTeX's normal size is 121%
+      });
+    } finally { fitting = false; }
+  };
+
+  // Widths change when the math font arrives and when the phone is turned (a
+  // phone also reports a resize for its tool bar and keyboard: same width).
+  (function () {
+    var width = window.innerWidth;
+    function refit() { PGRE.fitFormulas(document.body); }
+    if (window.addEventListener) {
+      window.addEventListener('resize', function () {
+        if (window.innerWidth === width) return;
+        width = window.innerWidth;
+        refit();
+      });
+    }
+    if (document.fonts && document.fonts.addEventListener) {
+      document.fonts.addEventListener('loadingdone', refit);
+    }
+    // A formula in a closed section has no width until the section opens.
+    if (document.addEventListener) {
+      document.addEventListener('toggle', function (e) { PGRE.fitFormulas(e.target); }, true);
+    }
+  })();
 
   function topicCardsHTML(cards) {
     var ui = PGRE.ui, h = '<div class="ps-cards">';
@@ -1172,11 +1285,11 @@ PGRE.views.formulas = (function () {
       saved.queueIds.length);
     if (live && saved.dayBound !== false) {
       var resumed = rehydrateSavedStudy();
-      if (sessionHeld) return false;
+      if (sessionHeld()) return false;
       if (resumed && resumed.length) { resumeStudy(resumed); return true; }
     }
     if (live && saved.dayBound === false && !opts.replace) return false;
-    if (sessionHeld) return false;
+    if (sessionHeld()) return false;
     var subject = subjectFilter();
     var cards = subjectFiltered(PGRE.srs.formulaDayRemaining(deck));
     if (!cards.length && opts.fill && PGRE.srs.autoFillFormulaDay) {
@@ -1185,6 +1298,56 @@ PGRE.views.formulas = (function () {
     }
     if (!cards.length) return false;
     startStudy(cards, true);
+    return true;
+  }
+
+  /* ——— A session that waits for its cards ———
+     True when this device cannot read every card of the saved session (a
+     partial deck). Such a session must not be shortened or replaced: the next
+     complete read may still have the missing cards. Only today's session: one
+     of another day is never resumed (rehydrateSavedStudy drops it). Read fresh
+     at every use, so the session is free again as soon as they are in. */
+  function sessionHeld() {
+    var saved = PGRE.store.state.formulaStudy;
+    return !!(lastDeckStatus && lastDeckStatus.partial && saved && saved.date === PGRE.srs.today() &&
+      Array.isArray(saved.queueIds) && saved.queueIds.some(function (id) { return !deckById(id); }));
+  }
+
+  var HELD_BUTTONS = '#study-btn, #replace-daily-btn, #add-overdue-btn, #leech-drill, ' +
+    '#picker-study, [data-fs-add], [data-drill-slips]';
+
+  /* Why, and what to do. A device with a question file always reads as partial
+     ('contentFile': the file can be older than the Mac's), so that case comes
+     last. */
+  function heldText() {
+    var missing = (lastDeckStatus && lastDeckStatus.missing) || [];
+    function has(k) { return missing.indexOf(k) !== -1; }
+    var why = has('bookFormulas') || has('bookLists')
+      ? 'This device does not have the question file yet. <a href="#/library">Import it in Library</a>.'
+      : has('formulas') || has('indexedDB')
+        ? 'Some cards could not be read. Reload the page, or <a href="#/library">import them again in Library</a>.'
+        : 'This session has a card that is not in this device’s question file. ' +
+          '<a href="#/library">Import a newer one in Library</a>.';
+    return '<b>Your saved study session waits, because the cards on this device are incomplete.</b> ' +
+      why + ' Until then Study stays off, so that no card is dropped from the session.';
+  }
+
+  function heldCardHTML() {
+    return sessionHeld() ? '<div class="card" id="deck-hold"><p>' + heldText() + '</p></div>' : '';
+  }
+
+  // The buttons keep answering a tap while they look switched off: the tap says why.
+  function dimHeldButtons() {
+    if (!sessionHeld()) return;
+    body().querySelectorAll(HELD_BUTTONS).forEach(function (b) {
+      b.setAttribute('aria-disabled', 'true');
+      b.style.opacity = '.45';
+    });
+  }
+
+  function heldStop() {
+    if (!sessionHeld()) return false;
+    if (PGRE.toast) PGRE.toast(heldText(), 'info');
     return true;
   }
 
@@ -1218,13 +1381,7 @@ PGRE.views.formulas = (function () {
     var mem = deckMemory();
     var today = todayState();
     html += todayCardHTML(today, mem);
-
-    if (sessionHeld) {
-      var heldMissing = (lastDeckStatus && lastDeckStatus.missing) || [];
-      html += '<div class="card" id="deck-hold"><p>The deck read is incomplete' +
-        (heldMissing.length ? ' (' + PGRE.ui.esc(heldMissing.join(', ')) + ')' : '') +
-        '. This session is waiting so a missing card is not dropped.</p></div>';
-    }
+    html += heldCardHTML();
 
     // ——— Cards that keep slipping ———
     var leeches = deck.filter(function (c) {
@@ -1259,16 +1416,17 @@ PGRE.views.formulas = (function () {
     // auto-pick the button label promised (srs.suggestFormulaDay).
     var sb = document.getElementById('study-btn');
     if (sb) sb.addEventListener('click', function () {
-      if (sessionHeld) return;
+      if (heldStop()) return;
       beginDailyStudy({ fill: true });
     });
     var rep = document.getElementById('replace-daily-btn');
     if (rep) rep.addEventListener('click', function () {
-      if (sessionHeld) return;
+      if (heldStop()) return;
       beginDailyStudy({ replace: true, fill: true });
     });
     var addLate = document.getElementById('add-overdue-btn');
     if (addLate) addLate.addEventListener('click', function () {
+      if (heldStop()) return;
       var late = postponedOverdue(subjectFilter());
       if (!late.ids.length || !PGRE.srs.addFormulaDaySoft) return;
       PGRE.srs.addFormulaDaySoft(deck, late.ids);
@@ -1306,6 +1464,7 @@ PGRE.views.formulas = (function () {
         return PGRE.srs.isLeech(PGRE.srs.cardState(c.id)) && !PGRE.srs.isSuspended(c.id);
       }), false);
     });
+    dimHeldButtons();
   }
 
 
@@ -1531,6 +1690,7 @@ PGRE.views.formulas = (function () {
         if (cards.length) startStudy(cards, false);
       });
     });
+    dimHeldButtons();
     PGRE.refreshNavBadges();
   }
 
@@ -1951,7 +2111,7 @@ PGRE.views.formulas = (function () {
           '<button type="button" class="btn btn-ghost" id="picker-save">Save</button>' +
           '<button type="button" class="btn btn-ghost" id="picker-cancel">Cancel</button>' +
         '</div>' +
-      '</aside></div></div>';
+      '</aside></div></div>' + heldCardHTML();
 
     body().innerHTML = html;
 
@@ -2066,6 +2226,7 @@ PGRE.views.formulas = (function () {
         wireSimilar(peek);
       }
       peek.hidden = !open;
+      PGRE.fitFormulas(peek);
       btn.setAttribute('aria-expanded', open ? 'true' : 'false');
       btn.textContent = open ? 'Hide' : 'Formula';
     }
@@ -2179,6 +2340,7 @@ PGRE.views.formulas = (function () {
       renderHome();
     });
     document.getElementById('picker-study').addEventListener('click', function () {
+      if (heldStop()) return;
       save();
       // A same-day day-bound session resumes, steps included. An ad-hoc
       // session is left in place; home already offers Resume and Replace.
@@ -2187,6 +2349,7 @@ PGRE.views.formulas = (function () {
 
     groups().forEach(syncHead);
     refreshCart(false);
+    dimHeldButtons();
   }
 
   /* dayBound === false marks an ad-hoc session (leech drill, search "Study
@@ -2194,6 +2357,7 @@ PGRE.views.formulas = (function () {
      the default true so a resume follows mid-session batch edits. */
   function startStudy(cards, dayBound) {
     if (!cards.length) return;
+    if (heldStop()) return;   // a new session would overwrite the one that waits
     if (PGRE.nav) PGRE.nav.setTrail(['Study']);   // BUNDLE G: session is live
     var queue = interleaveByTopic(cards);
     var known = Object.create(null);
@@ -2347,17 +2511,9 @@ PGRE.views.formulas = (function () {
     // a .length so a truthy guard would pass, then .forEach below throws and aborts
     // renderHome. Requiring a real array drops such a session as unresumable.
     var queueList = saved && Array.isArray(saved.queueIds) ? saved.queueIds : null;
-    var missing = [];
-    if (queueList) {
-      queueList.forEach(function (id) { if (!deckById(id)) missing.push(id); });
-    }
     // A partial read must not drop ids this load never saw, and must not
     // clear the session — the next complete read may still have them.
-    if (lastDeckStatus && lastDeckStatus.partial && missing.length) {
-      sessionHeld = true;
-      return null;
-    }
-    sessionHeld = false;
+    if (sessionHeld()) return null;
     if (!saved || saved.date !== PGRE.srs.today() || !queueList || !queueList.length) {
       if (saved) dropSavedStudy();
       return null;
@@ -2694,6 +2850,7 @@ PGRE.views.formulas = (function () {
   }
 
   function renderCard() {
+    settleScroll();
     setMasthead('');
     closeVisualizerIfOpen();
     if (window.PGRE && window.PGRE.teardownInlineVisualizer) {
@@ -2781,6 +2938,7 @@ PGRE.views.formulas = (function () {
     study.flipped = false;
     study.peek = null;
     study.overlay = null;
+    study.restY = window.scrollY;   // where the user left the page for this card
     document.getElementById('flip-btn').addEventListener('click', flip);
     document.getElementById('fcard').addEventListener('click', function () {
       if (!study.flipped) flip();
@@ -3039,6 +3197,38 @@ PGRE.views.formulas = (function () {
     var pa = document.getElementById('putaway-btn');
     if (pa) pa.addEventListener('click', function (e) { e.stopPropagation(); putAwayCard(); });
     wireSimilar(box);
+    if (backEl) {
+      PGRE.fitFormulas(backEl);   // the hidden back had no width to fit
+      bringAnswerUp(backEl, box);
+    }
+  }
+
+  /* On a phone the answer can open below the screen or under the grade row
+     that stays at its bottom. The page moves up then, only if the first block
+     of the answer is not fully in view, and only if the user has not scrolled
+     since the card came up. settleScroll() takes the move back for what comes
+     next, unless the user has scrolled meanwhile. */
+  function bringAnswerUp(backEl, actions) {
+    if (!touchScreen() || Math.abs(window.scrollY - study.restY) > 4) return;
+    var bottom = getComputedStyle(actions).position === 'sticky'
+      ? actions.getBoundingClientRect().top : window.innerHeight;
+    var first = Array.prototype.filter.call(
+      backEl.querySelectorAll('.katex-display, p, li, table'),
+      function (n) { return n.offsetHeight; })[0] || backEl;
+    if (first.getBoundingClientRect().bottom <= bottom) return;
+    var bar = document.getElementById('topbar');
+    var top = (bar ? Math.max(0, bar.getBoundingClientRect().bottom) : 0) + 8;
+    var r = backEl.getBoundingClientRect();
+    var by = Math.min(r.bottom - bottom, r.top - top);
+    if (by <= 0) return;
+    window.scrollBy(0, by);
+    study.movedY = window.scrollY;
+  }
+
+  function settleScroll() {
+    if (!study || study.movedY == null) return;
+    if (Math.abs(window.scrollY - study.movedY) <= 4) window.scrollTo(0, study.restY);
+    study.movedY = null;
   }
 
   /* Still owed by this session. Suspended cards are never graded.
@@ -3401,6 +3591,7 @@ PGRE.views.formulas = (function () {
   /* F8 post-Again interstitial: the formula + the same 5 prompts, then Continue.
      A book list has no formula to rebuild: show the list and ask for each point. */
   function renderScaffold(c) {
+    settleScroll();
     stopRecallTimer();
     setMasthead('');
     study.overlay = 'scaffold';
@@ -3422,6 +3613,7 @@ PGRE.views.formulas = (function () {
 
   /* F11 round checkpoint: pause after ROUND_SIZE presses with cards still queued. */
   function renderCheckpoint() {
+    settleScroll();
     stopRecallTimer();
     setMasthead('');
     study.overlay = 'checkpoint';
@@ -3480,6 +3672,7 @@ PGRE.views.formulas = (function () {
   }
 
   function renderStudySummary() {
+    settleScroll();
     stopRecallTimer();
     setMasthead('');
     if (PGRE.nav) PGRE.nav.setTrail([]);   // BUNDLE G: session over — back to base
@@ -3531,10 +3724,12 @@ PGRE.views.formulas = (function () {
       (step.primary || '<a class="btn btn-primary" href="#/">Back to Today</a>') +
       '<button class="btn btn-ghost" id="back-deck">Back to the deck</button>' +
       '<button class="btn btn-ghost" id="summary-export-btn" title="Export learning status for agent">Export status</button></div>' +
-      '<p class="muted agent-receipt-hint" style="margin-top: 12px;">Export your learning status or copy the receipt for your OrbitOS agent to perceive today\'s formula recall.</p></div>';
+      '<p class="muted agent-receipt-hint" style="margin-top: 12px;">Export your learning status or copy the receipt for your OrbitOS agent to perceive today\'s formula recall.</p></div>' +
+      heldCardHTML();
+    dimHeldButtons();
     var nextStudy = document.getElementById('study-btn');
     if (nextStudy) nextStudy.addEventListener('click', function () {
-      if (sessionHeld) return;
+      if (heldStop()) return;
       if (!beginDailyStudy({ fill: true })) renderHome();
     });
     var nextResume = document.getElementById('resume-btn');
@@ -4567,15 +4762,8 @@ PGRE.views.formulas = (function () {
     // Rehydrate before the zero-hit return. A partial read can hold the
     // session, and that note must still show when the search has no hits.
     var pending = rehydrateSavedStudy();
-    if (sessionHeld) {
-      var heldMissing = (lastDeckStatus && lastDeckStatus.missing) || [];
-      var heldNames = [];
-      for (var hi = 0; hi < heldMissing.length; hi++) {
-        if (heldMissing[hi]) heldNames.push(PGRE.ui.esc(String(heldMissing[hi])));
-      }
-      box.innerHTML = '<div class="card fs-actionbar"><p id="deck-hold">The deck read is incomplete' +
-        (heldNames.length ? ' (' + heldNames.join(', ') + ')' : '') +
-        '. Study is waiting so a missing card is not dropped.</p></div>';
+    if (sessionHeld()) {
+      box.innerHTML = heldCardHTML();
       return;
     }
     var n = searchLast ? searchLast.total : 0;
@@ -4610,6 +4798,7 @@ PGRE.views.formulas = (function () {
      action/result chrome so "In today" chips update, and refreshes nav badges. */
   function softAddToToday(ids) {
     if (!ids || !ids.length) return;
+    if (heldStop()) return;
     var srs = PGRE.srs;
     var res = srs.addFormulaDaySoft(deck, ids);
     var batch = res.batch;
@@ -4639,7 +4828,7 @@ PGRE.views.formulas = (function () {
      the Study tab was already showing, so clicking it afterwards did nothing at
      all. switchMode renders the Study home first; startStudy then replaces it. */
   function drillSearchResults() {
-    if (sessionHeld) return;
+    if (heldStop()) return;
     if (!searchLast || !searchLast.total) return;
     var cards = searchLast.hits.map(function (h) { return h.card; });
     switchMode('study');
@@ -4780,6 +4969,7 @@ PGRE.views.formulas = (function () {
     // Re-fill the faces of cards the reader had already flipped open.
     el.querySelectorAll('.fs-card.is-open').forEach(function (art) { fillSearchBack(art); });
     markSearchHits(el, collectMarks(slice));
+    dimHeldButtons();
   }
 
   /* Every literal word the engine actually matched, across the rendered slice —
@@ -4855,6 +5045,7 @@ PGRE.views.formulas = (function () {
     searchOpen[id] = open;
     if (open) fillSearchBack(art);
     back.hidden = !open;
+    PGRE.fitFormulas(back);
     art.classList.toggle('is-open', open);
     var histWrap = art.querySelector('.card-review-hist-wrap');
     if (histWrap) histWrap.hidden = !open;

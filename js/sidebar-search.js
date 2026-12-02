@@ -150,9 +150,18 @@ PGRE.sidebarSearch = (function () {
     var vw = document.documentElement.clientWidth;
     var left = Math.max(12, Math.min(a.left, vw - el.panel.offsetWidth - 12));
     var top = a.bottom + 6;
+    var vv = touchViewport();
+    var bottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
     el.panel.style.left = left + 'px';
     el.panel.style.top = top + 'px';
-    el.panel.style.setProperty('--sbs-room', Math.max(180, window.innerHeight - top - 12) + 'px');
+    el.panel.style.setProperty('--sbs-room', Math.max(180, bottom - top - 12) + 'px');
+  }
+
+  /* An on-screen keyboard covers the page without changing innerHeight; on a
+     touch screen the visible part of the page ends above it. */
+  function touchViewport() {
+    return window.visualViewport && window.matchMedia &&
+      window.matchMedia('(pointer: coarse)').matches ? window.visualViewport : null;
   }
 
   function open() {
@@ -520,6 +529,13 @@ PGRE.sidebarSearch = (function () {
       if (sidebarShown() === inPanel) close();   // the layout changed under the panel
       else place();
     });
+    if (window.visualViewport) {
+      ['resize', 'scroll'].forEach(function (t) {
+        window.visualViewport.addEventListener(t, function () {
+          if (isOpen && touchViewport()) place();
+        });
+      });
+    }
   }
 
   return {

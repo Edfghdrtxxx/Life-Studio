@@ -190,6 +190,33 @@ function main() {
           'a changed save is copied after the backup interval');
         assert(ackSandbox.PGRE.backup.hasVerifiedSnapshot(),
           'the later copy is still a verified snapshot');
+
+        // No save since the page load: both calls read the stored text itself.
+        console.log('\nthe stored text leaves without the sync record');
+        disk = {};
+        var sent = [];
+        var raw = makeSandbox(function (url, opts) {
+          if (opts && opts.method === 'POST') sent.push(JSON.parse(opts.body));
+          var last = sent[sent.length - 1];
+          return Promise.resolve({
+            ok: true,
+            json: function () { return Promise.resolve({ ok: true, id: snapId(last.sha256), sha256: last.sha256 }); }
+          });
+        });
+        raw.PGRE.backup.setToken('unit-token');
+        raw.PGRE.backup.endpoint = 'http://127.0.0.1:1/pgre-backup';
+        disk['pgre-state-v1'] = '{"xp":3,"_rev":1,"_sync":{"v":1,"n":4}}';
+        function clean(body) {
+          return !!body && body.blob === '{"xp":3,"_rev":1}' &&
+            body.sha256 === crypto.createHash('sha256').update(body.blob).digest('hex');
+        }
+        return raw.PGRE.backup.backupNow().then(function (r) {
+          assert(r.ok && r.verified && clean(sent[0]), 'Back up now sends no sync record, and the checksum fits what it sends');
+          raw.PGRE.backup.lastAck = null;
+          return raw.PGRE.backup.restoreSnapshot('snap-x');
+        }).then(function () {
+          assert(sent.length === 2 && clean(sent[1]), 'the copy before a restore has no sync record either');
+        });
       });
     });
   });

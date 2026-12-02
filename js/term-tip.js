@@ -212,11 +212,50 @@ PGRE.CARD_TERMS = PGRE.CARD_TERMS || [];
     tip.setAttribute('aria-hidden', 'true');
   }
 
+  function termAt(e) {
+    return e.target && e.target.closest && e.target.closest('.term[data-term]');
+  }
+
   document.addEventListener('mouseover', function (e) {
-    var span = e.target && e.target.closest && e.target.closest('.term[data-term]');
+    if (byTouch) return;   // a tap also sends a mouseover; the click below answers it
+    var span = termAt(e);
     if (span === current) return;
     if (span) show(span); else hide();
   });
+
+  /* A finger has no hover. A tap on an underlined term shows its explanation
+     instead of flipping the card; a second tap on it, or a touch anywhere
+     else, hides it. A touch that only closes the explanation does not flip
+     the card either. A term inside another control leaves the tap to it. */
+  var byTouch = false, openAtTouch = null, tapped = null;
+
+  // Browsers move a tap to the nearest thing that answers one. Only a finger
+  // that is really on the term counts; near it, the card flips as before.
+  function termUnder(e) {
+    var span = termAt(e);
+    return span && Array.prototype.some.call(span.getClientRects(), function (r) {
+      return e.clientX >= r.left - 2 && e.clientX <= r.right + 2 &&
+        e.clientY >= r.top - 2 && e.clientY <= r.bottom + 2;
+    }) ? span : null;
+  }
+
+  document.addEventListener('pointerover', function (e) {
+    byTouch = e.pointerType === 'touch';
+  }, true);
+  document.addEventListener('pointerdown', function (e) {
+    byTouch = e.pointerType === 'touch';
+    openAtTouch = byTouch ? current : null;
+    tapped = byTouch ? termUnder(e) : null;
+    if (openAtTouch && tapped !== openAtTouch) hide();
+  }, true);
+  document.addEventListener('click', function (e) {
+    if (!byTouch || !e.target || !e.target.closest ||
+        e.target.closest('a, button, label, input, select, textarea, summary, .choice, [role="button"]')) return;
+    if (!tapped && !(openAtTouch && e.target.closest('.fcard'))) return;
+    e.stopPropagation();
+    if (!tapped) return;
+    if (tapped === openAtTouch) hide(); else show(tapped);
+  }, true);
   window.addEventListener('scroll', hide, true);
   window.addEventListener('hashchange', hide);
 
@@ -227,6 +266,7 @@ PGRE.CARD_TERMS = PGRE.CARD_TERMS || [];
       var wrapped = function (el) {
         prev.call(PGRE, el);
         PGRE.annotateCardTerms(el);
+        if (PGRE.fitFormulas) PGRE.fitFormulas(el);   // touch screens only (js/view-formulas.js)
       };
       wrapped._pgreCardTerms = true;
       // Keep the card-diagrams flag visible so its own wrap() does not stack again.
