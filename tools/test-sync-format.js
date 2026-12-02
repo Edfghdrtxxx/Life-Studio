@@ -31,9 +31,8 @@
    hide a change of the checks (put the code of the scheme before into SCHEMES,
    and keep it while a line of it has the format in use; scheme 2 reads more
    than scheme 1, so scheme 1 alone catches only what it reads). Never change
-   a line that is there: a build with
-   that format exists. A fingerprint may come again under another format (a
-   change taken back).
+   a line that is there: a build with that format exists. A fingerprint may
+   come again under another format (a change taken back).
 
    Run: node tools/test-sync-format.js [--show] */
 'use strict';
