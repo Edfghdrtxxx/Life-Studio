@@ -72,7 +72,7 @@ Contract (hub protocol, merge, join and wipe rules): `20_docs/Project Docs/IPHON
 - **`_rev` and `_epoch` never decide anything across devices** (a fresh install has a higher `_epoch` than a real store). Only `_sync` (version, generation, base) does.
 - **`_sync` never leaves the browser:** every copy that does (export, disk backup, status, receipt, upload) goes through `store.withoutSync(state)` or `store.withoutSyncText(text)`.
 - **`?v=` of scripts injected at run time** (`flashmodes.js`, `formula-search.js`, `search.js`) is in the file that injects them. Bump it there when the script changes, and bump the injecting file's own token in `index.html`: the browser cache and `sw.js` (`serveFile`) take an equal token for an equal file.
-- **Tests:** `node tools/test-sync-chrome.js ["part of a case name"]` (two Chromes and `tools/mock-github-hub.js`, never GitHub), `node tools/test-pwa-chrome.js` (`LS_ONLY=<scenario>,…`), `node tools/test-store-backup.js`. A browser test that loads `index.html` blocks ports 4789 and 4790 in every tab before it navigates and asserts that neither answered.
+- **Tests:** `node tools/test-sync-chrome.js ["part of a case name"]` (two Chromes and `tools/mock-github-hub.js`, never GitHub), `node tools/test-sync-merge.js [--runs N] [--seed S]` (the merge in a Node vm: seeded two-device runs, two clocks apart), `node tools/test-pwa-chrome.js` (`LS_ONLY=<scenario>,…`), `node tools/test-store-backup.js`. A browser test that loads `index.html` blocks ports 4789 and 4790 in every tab before it navigates and asserts that neither answered.
 
 # Content Rules
 

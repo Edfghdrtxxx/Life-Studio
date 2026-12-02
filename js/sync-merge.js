@@ -8,8 +8,10 @@
    nothing to send back.
 
    base (extractBase) is what both sides last agreed on. It holds the numbers
-   the counters need and one 8-character fingerprint per record, not the
-   records: a record whose fingerprint is in base is unchanged since then.
+   the counters need and one 8-character fingerprint per record and per
+   deletion marker, not the records: a record whose fingerprint is in base is
+   unchanged since then. Nothing here compares the clocks of two devices
+   where base can decide.
 
    _rev and _epoch count writes and wipes of ONE browser. They decide nothing
    here: a fresh install can carry a higher `_epoch` than an old store, so
@@ -108,6 +110,15 @@ PGRE.syncMerge = (function () {
     Object.keys(obj(map)).forEach(function (k) { out += recFp(k, map[k]); });
     return out;
   }
+  /* Deletion markers: one fingerprint per map, key and time. */
+  function deadFp(map, key, at) { return recFp(JSON.stringify([map, key]), at); }
+  function deadFps(dead) {
+    var out = '';
+    keysOf(dead).forEach(function (m) {
+      keysOf(get(dead, m)).forEach(function (k) { out += deadFp(m, k, dead[m][k]); });
+    });
+    return out;
+  }
   function listFps(list) {
     var out = '';
     arr(list).forEach(function (rec) { out += recFp('', rec); });
@@ -185,6 +196,7 @@ PGRE.syncMerge = (function () {
     LISTS.forEach(function (k) { b.f[k] = listFps(state[k]); });
     b.f.formulaDay = recFp('', state.formulaDay === undefined ? null : state.formulaDay);
     b.f.other = mapFps(otherKeys(state));
+    b.f.dead = deadFps(state.tombstones);
     b.f.userIds = '';   // which card has which number; editing does not change it
     keysOf(state.userCards).forEach(function (k) { b.f.userIds += recFp(k, get(state.userCards[k], 'createdAt')); });
     if (!noHash) b.h = hashOf(state);
@@ -221,6 +233,28 @@ PGRE.syncMerge = (function () {
     }
     ['xp', 'q', 't', 'd', 'ts', 'm', 'rm', 'today'].forEach(function (k) { b[k] = low(lb[k], rb[k]); });
     return b;
+  }
+
+  /* A base written by an older or a newer version can lack a counter section
+     (or hold one of another shape). What it does not say is unknown: of the
+     two values the smaller one counts as shared, as in combineBase, so nothing
+     is ever counted twice. A key missing inside a present section still means
+     "new since base": both sides' values add. */
+  var COUNTER_PARTS = { xp: 'number', q: 'map', t: 'map', d: 'map', ts: 'list', m: 'map', rm: 'map', today: 'day' };
+  function knownPart(b, k) {
+    var v = get(b, k), kind = COUNTER_PARTS[k];
+    if (kind === 'number') return typeof v === 'number' && isFinite(v);
+    if (kind === 'list') return Array.isArray(v);
+    if (kind === 'day') return v === null || isObj(v);
+    return isObj(v);
+  }
+  function fillBase(b, l, r) {
+    var missing = Object.keys(COUNTER_PARTS).filter(function (k) { return !knownPart(b, k); });
+    if (!missing.length) return b;
+    var low = shareLower(emptyBase(), extractBase(l, true), extractBase(r, true)), out = {};
+    Object.keys(b).forEach(function (k) { if (!badKey(k)) out[k] = b[k]; });
+    missing.forEach(function (k) { out[k] = low[k]; });
+    return out;
   }
 
   /* ——— Counters ——— */
@@ -335,8 +369,12 @@ PGRE.syncMerge = (function () {
   }
 
   /* Two runs of study days that touch or overlap are one run: three days on
-     the Mac and the next day on the phone make four. */
-  function mergeStreak(l, r) {
+     the Mac and the next day on the phone make four. With `days`, the merged
+     study days (daysActive, a union), the streak is also at least the run of
+     them that ends on the last study day (store.touchDay): a day only one
+     device knows can join two runs that neither device's own run reaches
+     (days 1 and 3 here, day 2 there make three). */
+  function mergeStreak(l, r, days) {
     if (!isObj(l)) return r;
     if (!isObj(r)) return l;
     var ld = dayNumber(l.lastDay), rd = dayNumber(r.lastDay);
@@ -345,6 +383,13 @@ PGRE.syncMerge = (function () {
     if (ld != null && rd != null && num(l.current) > 0 && num(r.current) > 0) {
       var ls = ld - num(l.current) + 1, rs = rd - num(r.current) + 1;
       if (ls <= rd + 1 && rs <= ld + 1) cur = Math.max(ld, rd) - Math.min(ls, rs) + 1;
+    }
+    var last = dayNumber(out.lastDay);
+    if (days && last != null) {
+      var had = Object.create(null), run = 0;
+      arr(days).forEach(function (d) { var n = dayNumber(d); if (n != null) had[n] = 1; });
+      while (had[last - run]) run++;
+      if (run > cur) cur = run;
     }
     var best = Math.max(num(l.best), num(r.best), cur);
     out.current = cur;
@@ -403,13 +448,21 @@ PGRE.syncMerge = (function () {
       if (opts.del && set[recFp('', rec)] && !held(rec)) return;   // removed there
       extra.push(rec);
     });
-    if (extra.length) out = stableSort(out.concat(extra), opts.order);
+    if (extra.length) out = sortList(out.concat(extra), opts.order, opts.id);
     return out;
   }
 
-  function stableSort(list, key) {
-    return list.map(function (rec, i) { return { rec: rec, k: key(rec), i: i }; })
-      .sort(function (a, b) { return a.k < b.k ? -1 : a.k > b.k ? 1 : a.i - b.i; })
+  /* One order, whichever device merges: the sort key, then the record's
+     identity, then its whole text. A tie broken by position would depend on
+     the side that merged, and two devices would never agree. */
+  function sortList(list, key, id) {
+    return list.map(function (rec) { return { rec: rec, k: key(rec), id: text(id(rec)) }; })
+      .sort(function (a, b) {
+        if (a.k !== b.k) return a.k < b.k ? -1 : 1;
+        if (a.id !== b.id) return a.id < b.id ? -1 : 1;
+        var x = canon(a.rec), y = canon(b.rec);
+        return x < y ? -1 : x > y ? 1 : 0;
+      })
       .map(function (x) { return x.rec; });
   }
 
@@ -528,24 +581,57 @@ PGRE.syncMerge = (function () {
   /* The rules two tabs of one browser already use are right for these parts:
      cards, notes, the student's own cards, bookmarks, deletion markers, undone
      reviews, today's list, its pins and the open study session. The remote
-     copy is the live side, so a tie keeps it. Before the rules run, a record
-     only one side changed is taken out of the other copy: the rules break a
-     tie by "keep mine", which would send two devices back and forth forever. */
+     copy is the live side, so a tie keeps it. Before the rules run, what only
+     one side changed since base is decided here, three-way, without clocks:
+     - a record both hold and only one side changed: the other copy goes, as
+       the rules break a tie by "keep mine", which would send two devices back
+       and forth forever;
+     - a record only one side holds, unchanged there since base: the other side
+       removed it (a deletion marker, or an undone first grade), and the
+       removal stands;
+     - a record only one side holds, changed there since base, against a
+       deletion marker on the other side: the change stands and the marker
+       goes (a deletion can be done again, a lost change cannot be had back);
+     - a deletion marker only one side holds, unchanged there since base: the
+       other side wrote the record again, and the marker goes.
+     The rules would weigh the record's time against the marker's: two device
+     clocks, hours apart on a phone with a wrong clock. Without a base for
+     these parts (Combine, two tabs without a shared text) the rules decide. */
   function sharedRules(l, r, b) {
     var store = PGRE.store, scratch = Object.create(store), mine = {}, theirs = {};
     SHARED.forEach(function (k) {
       if (own(l, k)) mine[k] = l[k];
       if (own(r, k)) theirs[k] = r[k];
     });
+    var ld = get(mine, 'tombstones'), rd = get(theirs, 'tombstones');
     TIED.forEach(function (name) {
-      if (!isObj(mine[name]) || !isObj(theirs[name])) return;
-      var set = fpSet(b.f[name]);
-      keysOf(mine[name]).forEach(function (k) {
-        if (!own(theirs[name], k) || same(mine[name][k], theirs[name][k])) return;
-        if (set[recFp(k, mine[name][k])]) delete mine[name][k];
-        else if (set[recFp(k, theirs[name][k])]) delete theirs[name][k];
+      var lm = mine[name], rm = theirs[name], fps = get(b.f, name), set = fpSet(fps);
+      if (!isObj(lm) || !isObj(rm)) return;
+      var lDead = get(ld, name), rDead = get(rd, name);
+      keysOf(lm, rm).forEach(function (k) {
+        var inL = own(lm, k), inR = own(rm, k), dead;
+        if (inL && inR) {
+          if (same(lm[k], rm[k])) return;
+          if (set[recFp(k, lm[k])]) delete lm[k];
+          else if (set[recFp(k, rm[k])]) delete rm[k];
+        } else if (typeof fps === 'string') {
+          dead = inL ? rDead : lDead;
+          if (set[recFp(k, inL ? lm[k] : rm[k])]) delete (inL ? lm : rm)[k];
+          else if (isObj(dead) && own(dead, k)) delete dead[k];
+        }
       });
     });
+    var agreed = fpSet(get(b.f, 'dead'));
+    if (typeof get(b.f, 'dead') === 'string' && isObj(ld) && isObj(rd)) {
+      keysOf(ld, rd).forEach(function (m) {
+        var lm = get(ld, m), rm = get(rd, m);
+        if (!isObj(lm) || !isObj(rm)) return;
+        keysOf(lm, rm).forEach(function (k) {
+          var inL = own(lm, k), side = inL ? lm : rm;
+          if (inL !== own(rm, k) && agreed[deadFp(m, k, side[k])]) delete side[k];
+        });
+      });
+    }
     var day = fpSet(b.f.formulaDay);
     if (!same(mine.formulaDay, theirs.formulaDay)) {
       if (day[recFp('', mine.formulaDay === undefined ? null : mine.formulaDay)]) delete mine.formulaDay;
@@ -569,15 +655,19 @@ PGRE.syncMerge = (function () {
      together with its schedule, its reviews and its places in today's list.
      A deletion marker can only mean a card its device knew, so a marker on the
      one side and a card made since base on the other are two cards as well.
+     Not so a marker both sides agreed on: a new card never takes the number
+     of a deleted one, so the card on the other side is the same card, kept
+     there by a later edit (base forgets a card once it is deleted).
      Changes l, which is a copy. */
   function separateUserCards(l, r, b) {
-    var ids = get(b.f, 'userIds'), known = fpSet(ids);
+    var ids = get(b.f, 'userIds'), known = fpSet(ids), agreed = fpSet(get(b.f, 'dead'));
     var lDead = obj(get(l.tombstones, 'userCards')), rDead = obj(get(r.tombstones, 'userCards'));
     function made(id, card) { return isObj(card) && !!card.createdAt && !known[recFp(id, card.createdAt)]; }
+    function newDead(dead, id) { return own(dead, id) && !agreed[deadFp('userCards', id, dead[id])]; }
     keysOf(l.userCards, lDead).forEach(function (id) {
       var mine = get(l.userCards, id), theirs = get(r.userCards, id), m = /^(user-[a-z]+-)\d+$/.exec(id), clash;
       if (isObj(mine) && isObj(theirs)) clash = mine.createdAt !== theirs.createdAt && made(id, mine);
-      else clash = ids !== undefined && (mine ? own(rDead, id) && made(id, mine) : !own(rDead, id) && made(id, theirs));
+      else clash = ids !== undefined && (mine ? newDead(rDead, id) && made(id, mine) : !own(rDead, id) && newDead(lDead, id) && made(id, theirs));
       if (!m || !clash) return;
       var top = 0;
       [l, r].forEach(function (st) {
@@ -614,7 +704,7 @@ PGRE.syncMerge = (function () {
      opts.holdExams  a sitting is on screen: never change it or take it away */
   function merge(local, remote, base, opts) {
     opts = opts || {};
-    var l = clone(local), r = clone(remote), b = base || emptyBase(), out;
+    var l = clone(local), r = clone(remote), b = isObj(base) ? fillBase(base, l, r) : emptyBase(), out;
     if (!isObj(b.f)) b.f = {};
     if (!opts.tabs) separateUserCards(l, r, b);
 
@@ -636,7 +726,7 @@ PGRE.syncMerge = (function () {
     });
     out.mistakes = mergeMistakes(obj(l.mistakes), obj(r.mistakes), b);
     out.today = mergeToday(l.today, r.today, b.today);
-    out.streak = mergeStreak(l.streak, r.streak);
+    out.streak = mergeStreak(l.streak, r.streak, out.daysActive);
     out.formulaCheckIn = mergeStreak(l.formulaCheckIn, r.formulaCheckIn);
 
     // Per key: the side that changed since base.
@@ -743,7 +833,9 @@ PGRE.syncMerge = (function () {
     if (!next) {
       var lb = extractBase(live, true), rb = extractBase(disk, true);
       var base = shareLower(live._sync && pickSync(live._sync, disk._sync) === live._sync ? rb : lb, lb, rb);
-      TIED.concat(LISTS, ['mistakes', 'plan', 'flags', 'achievements']).forEach(function (k) { base.f[k] = ''; });
+      // Nothing is known of the records: all are new, and the clocks of this
+      // one browser decide between a record and its deletion marker.
+      TIED.concat(LISTS, ['mistakes', 'plan', 'flags', 'achievements', 'dead']).forEach(function (k) { delete base.f[k]; });
       next = joined(live, disk, base, true);
     }
     applyInPlace(live, next);
