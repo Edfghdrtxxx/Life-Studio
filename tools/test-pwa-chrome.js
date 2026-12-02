@@ -840,7 +840,17 @@ scenarios.broken = async function () {
   await sleep(600);
   check(!/update did not/.test(await tab.run(function () { return document.getElementById('toasts').innerText; })), 'the user is told so, once');
   r = await askCheck(tab);
-  check(r.result === 'same' && !(await tab.run(look)).state.ready, 'the same broken deploy is not offered again', r);
+  check(r.result === 'barred' && !(await tab.run(look)).state.ready, 'the same broken deploy is not offered again: the site serves the barred version', r);
+  // Sync asks before it offers to overwrite a version it cannot open (js/sync.js):
+  // the barred version is a newer build, so this is not "no newer build".
+  var seen = await tab.run(function () { return PGRE.pwa.checkForUpdate(); });
+  check(seen === 'unknown', 'the update check does not answer "no newer build" while the site serves the barred version', seen);
+  // The same files under a new date: downloaded, then found equal to the barred version.
+  site.publish(new Deploy('X', { at: Date.now() - 37 * MINUTE, patch: { 'js/store.js': function () { return 'throw new Error("broken deploy");'; } } }));
+  r = await askCheck(tab);
+  check(r.result === 'barred' && !(await tab.run(look)).state.ready, 'the barred files under a new date are not offered either', r);
+  seen = await tab.run(function () { return PGRE.pwa.checkForUpdate(); });
+  check(seen === 'unknown', 'nor called "no newer build"', seen);
 
   // Worse: the page cannot even report, because js/pwa.js is broken as well.
   var dead = function () { return 'throw new Error("broken deploy");'; };

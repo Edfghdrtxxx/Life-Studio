@@ -350,7 +350,7 @@ function lookForDeploy() {
     function same(v) { return !!v && v.indexSha === site.sha && v.mark === site.mark; }
     // The same deploy again, now that every edge copy of the time before it has expired.
     var again = same(have) && !!have.doubt && site.now - have.doubt >= SPREAD;
-    if (!replace && !again && (same(have) || same(s.bad))) return 'same';
+    if (!replace && !again && (same(have) || same(s.bad))) return same(have) ? 'same' : barred(s);
     return stage().then(function (v) {
       return updateState(function (st) {
         // Nothing changed in the files themselves: remember the new date of the
@@ -362,7 +362,8 @@ function lookForDeploy() {
         }
         if (!st.current || (replace && s.current && st.current.id === s.current.id)) { st.current = v; st.ready = null; return 'installed'; }
         if (equal(st.current)) { st.ready = null; return 'same'; }
-        if (equal(st.ready) || equal(st.bad)) return 'same';
+        if (equal(st.ready)) return 'same';
+        if (equal(st.bad)) return barred(st);
         st.ready = v;
         return 'ready';
       });
@@ -371,6 +372,13 @@ function lookForDeploy() {
       return result;
     });
   });
+}
+
+/* The site serves the version that this device took back because it did not
+   start. It is a newer build than the one in use, so the answer is not 'same':
+   js/pwa.js checkForUpdate must not call it "no newer build". */
+function barred(s) {
+  return s.current && s.bad && s.current.id === s.bad.id ? 'same' : 'barred';
 }
 
 function tellPages(message) {
