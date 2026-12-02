@@ -775,7 +775,9 @@ function status() {
   return updateState(function (s) {
     var v = s.current, undone = !!s.bad && !s.bad.told;
     if (undone) s.bad.told = true;       // the user hears of it once
-    return { installed: v ? { at: v.at, files: v.files, bytes: v.bytes } : null, ready: !!s.ready, undone: undone, barred: !!s.bad };
+    // version: the id that a page from this copy names (js/pwa.js checkForUpdate).
+    return { installed: v ? { at: v.at, files: v.files, bytes: v.bytes } : null, version: v ? v.id : '', ready: !!s.ready,
+      undone: undone, barred: !!s.bad };
   });
 }
 
