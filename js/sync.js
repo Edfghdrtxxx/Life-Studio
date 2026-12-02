@@ -1504,7 +1504,7 @@ PGRE.sync = (function () {
     if (stopped && stopped.look) {
       // Does not open with the key: the way out, on a device that syncs.
       // Opened, but this build cannot use it: an update may help. The way out
-      // only where the offline layer can look for a newer build (newestBuild).
+      // only where the writer is not newer (overUnusable).
       if (M.own(UNREADABLE, stopped.code)) {
         out.unreadable = true;
         out.canRescue = joined(s);
