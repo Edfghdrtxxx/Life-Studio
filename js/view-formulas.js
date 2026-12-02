@@ -44,6 +44,11 @@ PGRE.views.formulas = (function () {
     { key: 'easy',  label: 'Easy',  hint: '4' }
   ];
   var GRADE_LABEL = { again: 'Again', hard: 'Hard', good: 'Good', easy: 'Easy', mastered: 'Mastered' };
+  /* A session's history syncs from other devices: a grade that is not one of
+     these keys goes into the page as escaped text only. */
+  function isGrade(g) { return typeof g === 'string' && Object.prototype.hasOwnProperty.call(GRADE_LABEL, g); }
+  function gradeKey(g) { return isGrade(g) ? g : PGRE.ui.esc(g); }
+  function gradeName(g) { return isGrade(g) ? GRADE_LABEL[g] : PGRE.ui.esc(g); }
   // F8: generic reconstruction prompts — used by "Rebuild hints" (pre-flip) and
   // the post-Again interstitial. Deriving beats re-reading.
   var SCAFFOLD_PROMPTS = [
@@ -3036,8 +3041,8 @@ PGRE.views.formulas = (function () {
           'Back <span class="key-hint">←</span></button>' : '') +
         undoBtn +
         (t ? '<span class="chip">' + t.name + '</span>' : '') +
-        (chosen ? '<span class="grade-chip grade-' + chosen + ' peek-grade">Graded ' +
-          (GRADE_LABEL[chosen] || chosen) + '</span>' : '') +
+        (chosen ? '<span class="grade-chip grade-' + gradeKey(chosen) + ' peek-grade">Graded ' +
+          gradeName(chosen) + '</span>' : '') +
         '<button class="btn btn-ghost btn-sm session-export-btn" id="session-export-btn" title="Export learning status for agent">Export status</button>' +
       '</div>' +
       PGRE.ui.meter(100 * study.done / Math.max(1, study.done + study.queue.length), 'meter-thin') +
@@ -3102,7 +3107,7 @@ PGRE.views.formulas = (function () {
       '<div class="practice-meta">' +
         '<span>Reviewed ' + (idx + 1) + ' of ' + n + '</span>' +
         (t ? '<span class="chip">' + t.name + '</span>' : '') +
-        '<span class="grade-chip grade-' + entry.grade + ' peek-grade">Graded ' + entry.grade + '</span>' +
+        '<span class="grade-chip grade-' + gradeKey(entry.grade) + ' peek-grade">Graded ' + gradeKey(entry.grade) + '</span>' +
       '</div>' +
       '<div class="fcard" data-card-id="' + PGRE.ui.esc(c.id) + '">' +
         (nm ? '<div class="fcard-name">' + PGRE.ui.esc(nm) + '</div>' : '') +

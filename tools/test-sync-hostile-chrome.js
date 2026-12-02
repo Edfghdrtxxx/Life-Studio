@@ -547,6 +547,69 @@ test('card records of the wrong type in this browser: every screen that shows th
   await hub.close();
 });
 
+/* A study session saved in the middle, whose history holds a grade the app
+   never writes. formulaStudy syncs as an object, so another device can write
+   one. The grade goes into a class name and into the text of two screens: the
+   look back at the cards already graded, and a graded card opened from the
+   palette. */
+function hostileStudy() {
+  var st = H.richState(), day = srsDay(), old = '2026-10-01';
+  var grade = 'x" data-owned="formulaStudy.grade.attr" y="' + bad('formulaStudy.grade.tag');
+  st.cards['supp-coaxial'] = { reps: 1, lapses: 0, interval: 1, ease: 2.5, due: '2099-01-01', reviews: 1, lastGrade: 'good',
+    lastReviewedAt: new Date().toISOString(), lastReviewedDay: day, scheme: 'current', lastReviewOpId: 'op-s1' };
+  st.cards['supp-pec-reflect'] = { reps: 2, lapses: 0, interval: 5, ease: 2.5, due: day, reviews: 2, lastGrade: 'good',
+    lastReviewedAt: old + 'T09:00:00.000Z', lastReviewedDay: old, scheme: 'current' };
+  st.cardReviews.push({ d: day, id: 'supp-coaxial', g: 'good', ivl: 1, m: 0, n: 1, op: 'op-s1', prev: null });
+  st.formulaDay = { date: day, reviewIds: ['supp-coaxial', 'supp-pec-reflect'], newIds: [] };
+  st.formulaStudy = { id: 'fs-hostile', date: day, dayBound: true, queueIds: ['supp-pec-reflect'], done: 1, again: 0,
+    steps: {}, pressCount: 1, history: [{ id: 'supp-coaxial', grade: grade, day: day }],
+    _opAt: Date.now() - 60000, _opId: 'fs-hostile:1', completed: false };
+  return st;
+}
+
+test('a saved study session with a grade the app never writes: the look back and the graded card draw it as text', async function () {
+  var hub = H.createMockHub();
+  await hub.listen();
+  var D = await H.device(2, hub, { seed: hostileStudy(), init: WATCH });
+  var leaks = {};
+  for (var mode of ['policy', 'none']) {
+    var tab = await D.open({ bypassCSP: mode === 'none' });
+    var at = async function (where, n) {
+      await sleep(250);
+      var got = JSON.parse(await tab.ev(LOOK));
+      got.problems = D.problems.slice(n);
+      check(mode + ' ' + where + ': no page error', got.problems.length === 0, got.problems);
+      check(mode + ' ' + where + ': no script of the grade ran', got.owned === null, got.owned);
+      stray(got.markup).forEach(function (m) { (leaks[m] = leaks[m] || []).push(mode + ' ' + where); });
+    };
+    await tab.ev('window.__csp = []; window.__owned = null; 1');
+    await tab.go('#/formulas');
+    var n0 = D.problems.length;
+    await tab.click('#resume-btn');
+    await tab.until('!!document.getElementById("session-back")', 'the resumed session');
+    await at('the resumed card', n0);
+    n0 = D.problems.length;
+    await tab.click('#session-back');
+    await tab.until('!!document.getElementById("peek-resume")', 'the look back');
+    await at('the look back', n0);
+    check(mode + ' the look back: the grade is text', /formulaStudy\.grade\.attr/.test(await tab.ev('document.querySelector(".practice-meta").textContent')));
+    n0 = D.problems.length;
+    await tab.click('#peek-resume');
+    await tab.until('!!document.querySelector(\'[data-goto="0"]\')', 'the palette');
+    await tab.click('[data-goto="0"]');
+    await tab.until('!!document.querySelector(\'#fcard[data-card-id="supp-coaxial"]\')', 'the graded card');
+    await at('the graded card', n0);
+    check(mode + ' the graded card: the grade is text', /formulaStudy\.grade\.attr/.test(await tab.ev('document.querySelector(".practice-meta").textContent')));
+    await tab.close();
+  }
+  Object.keys(leaks).sort().forEach(function (m) {
+    check('the field ' + m + ' stays text', false, leaks[m].join(' '));
+  });
+  D.problems.length = 0;   // counted where they happened
+  await D.close();
+  await hub.close();
+});
+
 /* ——— The policy itself ——— */
 
 test('the Content-Security-Policy: every route with and without it, file:// and http', async function () {
