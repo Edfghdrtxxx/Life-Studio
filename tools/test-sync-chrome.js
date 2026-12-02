@@ -2711,11 +2711,17 @@ async function lostPushNamedAbove(variants) {
     await P.b.ev(ACT.answer('q1', true));
     await P.b.ev(ACT.answer('q50', false));
     await P.b.ev(ACT.study(47));
-    P.hub.fault({ method: 'POST', path: /git\/refs$/, dropAfter: true });
+    // From the lost answer on, every list fails until device 2 is put away: a
+    // retry (js/sync.js, soon after a push with no answer) would read its own
+    // version and settle the push before the way out could.
+    P.hub.fault({ method: 'POST', path: /git\/refs$/, dropAfter: true, before: function () {
+      P.hub.fault({ method: 'GET', path: /matching-refs/, times: 1e9, status: 503 });
+    } });
     var open = 'JSON.parse(localStorage.getItem("pgre-state-v1"))._sync.pending ? "open" : "settled"';
     var r = JSON.parse(await P.b.ev('PGRE.sync.syncNow().then(function () { return "{}"; }, function () {' +
       ' var s = JSON.parse(localStorage.getItem("pgre-state-v1"))._sync; return JSON.stringify({ open: !!s.pending, op: s.pending && s.pending.op, dev: s.dev }); })'));
     await P.b.kill();   // the app is put away before it looks again
+    P.hub.clearFaults();
     eq(tag + ': the push of device 2 is left open', r.open, true);
     var pushed = P.hub.versions().slice(-1)[0];
     eq(tag + ': device 1 syncs', await P.a.sync(), 'ok');
