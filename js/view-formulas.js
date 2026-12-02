@@ -4021,7 +4021,10 @@ PGRE.views.formulas = (function () {
       checkIn = {
         currentStreak: s.formulaCheckIn.current || 0,
         bestStreak: s.formulaCheckIn.best || 0,
-        checkedToday: s.formulaCheckIn.lastDay === today
+        // A check-in a day or two ahead (another device in a later time
+        // zone) is today's, as js/formula-checkin.js counts it.
+        checkedToday: s.formulaCheckIn.lastDay === today ||
+          !!(PGRE.store && typeof PGRE.store.dayAhead === 'function' && PGRE.store.dayAhead(s.formulaCheckIn.lastDay, today))
       };
     }
 

@@ -334,6 +334,24 @@ sandbox.PGRE.pushStatus().then(function (ok) {
   assert(JSON.stringify(sandbox.PGRE.buildStatusSummary()).indexOf('onerror') === -1,
     'the hostile text reaches no part of the summary');
 
+  // Another device in a later time zone answered on its day, and sync
+  // brought that day here a day or two ahead of this one: rollDay keeps it
+  // (store.dayAhead), so its counters are today's here too.
+  console.log('\ntoday counters a day or two ahead');
+  var storeCtx = { window: { PGRE: {} }, console: console };
+  storeCtx.PGRE = storeCtx.window.PGRE;
+  vm.createContext(storeCtx);
+  vm.runInContext(fs.readFileSync(path.join(root, 'js', 'store.js'), 'utf8'), storeCtx);
+  sandbox.PGRE.store.dayAhead = storeCtx.PGRE.store.dayAhead;
+  var savedToday = state.today;
+  [[1, true], [2, true], [3, false], [-1, false]].forEach(function (c) {
+    state.today = { date: localDay(c[0]), answered: 7, correct: 5 };
+    var t = sandbox.PGRE.buildStatusSummary().today;
+    assert(c[1] ? (t.answered === 7 && t.correct === 5) : (t.answered === 0 && t.correct === 0),
+      'counters dated ' + c[0] + ' day(s) from today ' + (c[1] ? 'are reported' : 'are not today\'s'));
+  });
+  state.today = savedToday;
+
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) process.exitCode = 1;
 });

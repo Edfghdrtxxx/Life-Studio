@@ -338,5 +338,21 @@ assert(receiptAll.recalledToday.length === 2, 'all still keeps recalledToday as 
 
 assert(viewSrc.indexOf('id="export-scope-sel"') >= 0, 'viewSrc contains id="export-scope-sel"');
 assert(viewSrc.indexOf('id="export-scope-sel"') < viewSrc.indexOf('id="export-modal-close"'), 'id="export-scope-sel" appears before id="export-modal-close" in modal markup');
+
+// Another device in a later time zone checks in on its day, and sync brings
+// that day here a day or two ahead of this one (store.dayAhead): the
+// check-in is today's, as js/formula-checkin.js counts it.
+console.log('\ncheck-in a day or two ahead counts as today\'s');
+function dayFrom(day, n) {
+  var p = day.split('-');
+  return new Date(Date.UTC(+p[0], +p[1] - 1, +p[2] + n)).toISOString().slice(0, 10);
+}
+var savedCheckIn = PGRE.store.state.formulaCheckIn;
+[[0, true], [1, true], [2, true], [3, false], [-1, false]].forEach(function (c) {
+  PGRE.store.state.formulaCheckIn = { current: 4, best: 9, lastDay: dayFrom(todayStr, c[0]) };
+  var ci = PGRE.buildFormulaReceipt().overallStatus.streak;
+  assert(ci && ci.checkedToday === c[1], 'a check-in dated ' + c[0] + ' day(s) from today: checkedToday is ' + c[1]);
+});
+PGRE.store.state.formulaCheckIn = savedCheckIn;
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);
