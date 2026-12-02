@@ -257,11 +257,13 @@ function main() {
 }
 
 /* A synced state that does not fit (store.save with opts.trial, from
-   js/sync.js) is refused as it is: the browser copy of the progress stays.
-   The student's own save may still give the copy up for room. */
+   js/sync.js): the browser copy of the progress gives way only when the state
+   then fits. A save that does not fit even without the copy is refused, and
+   the copy is put back as it was, for a trial save and for the student's own. */
 function trialSave() {
-  console.log('\na trial save that does not fit keeps the browser copy');
-  function setup() {
+  console.log('\na save that does not fit keeps the browser copy; one that fits without it goes through');
+  // grow: the new state is this many copies larger than the stored one.
+  function setup(grow) {
     disk = {};
     quota = 0;
     var tab = makeSandbox(function () { return Promise.reject(new Error('no helper')); });
@@ -271,28 +273,45 @@ function trialSave() {
     tab.PGRE.store.save();
     var copy = JSON.stringify(tab.PGRE.store.withoutSync(tab.PGRE.store.state));
     disk['pgre-state-v1-backup'] = copy;
-    // Room for what is stored now and a little more, not for the copy and a
-    // state half as large again.
+    // Room for what is stored now and a little more.
     quota = used('') + 100;
-    tab.PGRE.store.state.filler = new Array(Math.ceil(copy.length / 2)).join('x');
+    tab.PGRE.store.state.filler = new Array(Math.ceil(copy.length * grow)).join('x');
     return { tab: tab, main: disk['pgre-state-v1'], copy: copy };
   }
 
-  var a = setup();
+  // Half a copy larger: it fits only without the browser copy.
+  var a = setup(0.5);
   var big = JSON.stringify(a.tab.PGRE.store.state).length;
   assert(big + a.copy.length > quota && big <= quota,
     'the new state fits only without the browser copy (' + big + ' characters, room for ' + quota + ')');
-  var rev = a.tab.PGRE.store.state._rev;
   var ok = a.tab.PGRE.store.save({ trial: true });
-  assert(ok === false, 'the trial save is refused');
-  assert(disk['pgre-state-v1-backup'] === a.copy, 'the browser copy is still there after the refused trial save');
-  assert(disk['pgre-state-v1'] === a.main, 'the stored state is the one before');
-  assert(a.tab.PGRE.store.canWrite(), 'a refused trial save leaves canWrite true');
-  assert(a.tab.PGRE.store.state._rev === rev, 'a refused trial save counts no write');
+  assert(ok === true, 'a trial save that fits without the browser copy goes through');
+  assert(JSON.parse(disk['pgre-state-v1']).filler === a.tab.PGRE.store.state.filler, 'the new synced state is stored');
+  assert(!('pgre-state-v1-backup' in disk), 'the browser copy gave way to it');
 
-  var b = setup();
+  // Two copies larger: it does not fit even without the browser copy.
+  var c = setup(2);
+  var huge = JSON.stringify(c.tab.PGRE.store.state).length;
+  var others = used('') - c.main.length - c.copy.length;
+  assert(others + huge > quota,
+    'the new state does not fit even without the browser copy (' + huge + ' characters, room for ' + (quota - others) + ')');
+  var rev = c.tab.PGRE.store.state._rev;
+  ok = c.tab.PGRE.store.save({ trial: true });
+  assert(ok === false, 'the trial save is refused');
+  assert(disk['pgre-state-v1-backup'] === c.copy, 'the browser copy is still there after the refused trial save');
+  assert(disk['pgre-state-v1'] === c.main, 'the stored state is the one before');
+  assert(c.tab.PGRE.store.canWrite(), 'a refused trial save leaves canWrite true');
+  assert(c.tab.PGRE.store.state._rev === rev, 'a refused trial save counts no write');
+
+  var d = setup(2);
+  ok = d.tab.PGRE.store.save();
+  assert(ok === false, 'the student\'s own save that does not fit is refused');
+  assert(disk['pgre-state-v1-backup'] === d.copy, 'the browser copy is still there after the refused own save');
+  assert(!d.tab.PGRE.store.canWrite(), 'a refused own save sets the warning');
+
+  var b = setup(0.5);
   var own = b.tab.PGRE.store.save();
-  assert(own === true, 'the student\'s own save of the same state goes through');
+  assert(own === true, 'the student\'s own save of a state that fits without the copy goes through');
   assert(!('pgre-state-v1-backup' in disk), 'the student\'s own save gives the browser copy up for room');
   assert(JSON.parse(disk['pgre-state-v1']).filler === b.tab.PGRE.store.state.filler, 'the new state is stored');
   quota = 0;
