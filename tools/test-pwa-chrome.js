@@ -314,7 +314,11 @@ async function openTab(ctx, opt) {
   t.forget = function () { t.exceptions = []; t.responses = []; t.failed = []; };
   t.tap = async function (sel) {
     var b = await t.until('element ' + sel, function (s) {
+      // A toast (an XP reward) sits at the top of a phone screen for 4.2 s
+      // (css/mobile.css) and would take the touch meant for the element.
+      // A toast that holds the element (the update offer) stays.
       var e = document.querySelector(s);
+      document.querySelectorAll('#toasts .toast').forEach(function (x) { if (!e || !x.contains(e)) x.remove(); });
       if (!e) return null;
       e.scrollIntoView({ block: 'center' });
       var r = e.getBoundingClientRect();

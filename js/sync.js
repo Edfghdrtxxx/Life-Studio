@@ -46,6 +46,11 @@ PGRE.sync = (function () {
   var timer = null, autoRun = null, autoOpts = {}, working = '';
   var listCache = null;        // { etag, versions }
   var pulled = null;           // the newest version read: { n, sha, env }
+  var unreadable = null;       // the newest version, which does not open here: { n, sha, e }
+  var maxGen = 0;              // the highest generation of a version that opened here
+  // Codes of a version that does not open here. Sync then looks again by
+  // itself for a newer one, and Settings offers this device's data everywhere.
+  var UNREADABLE = { decrypt: 1, invalid: 1, size: 1 };
   var offer = null;            // not joined: what the hub holds (pulled, or { n: 0 })
   var deferred = false;        // a new start waits until the student leaves the task
   var adrift = false;          // joins again, because its last push is not in the synced data
@@ -454,19 +459,25 @@ PGRE.sync = (function () {
   }
   function top(versions) { return versions.length ? versions[versions.length - 1] : { n: 0, sha: '' }; }
 
-  /* Read, open and check one version. Changes nothing. */
+  /* Read, open and check one version. Changes nothing. A version that did
+     not open is not read again: the same commit holds the same bytes. */
   function pull(version) {
     if (pulled && pulled.n === version.n && pulled.sha === version.sha) return Promise.resolve(pulled);
+    if (unreadable && unreadable.n === version.n && unreadable.sha === version.sha) return Promise.reject(unreadable.e);
     return call('GET', '/contents/state.b64?ref=' + version.sha, { raw: true, allow: [404] }).then(function (r) {
       if (r.status === 404) throw wait('gone', 'The newest synced version changed while it was read. Sync tries again by itself.');
       if (!r.bytes) throw odd();
       return unseal(r.bytes, version.n, sec.key);
     }).then(function (env) {
       pulled = { n: version.n, sha: version.sha, env: env };
+      if (env.gen > maxGen) maxGen = env.gen;
       // Only a version that opened counts as seen: a forged one that is taken
       // away again must not make every later list look old.
       if (version.n > last().seen) setLast({ seen: version.n });
       return pulled;
+    }, function (e) {
+      if (e && e.sync === 'stop' && M.own(UNREADABLE, e.code)) unreadable = { n: version.n, sha: version.sha, e: e };
+      throw e;
     });
   }
 
@@ -508,7 +519,12 @@ PGRE.sync = (function () {
     try {
       store.migrate();
       store.normalizeRecallState();
-      ok = store.save();
+      // A copy from a build before the review-log rule has `prev` on every
+      // review row: too large for a phone (srs.slimReviewLog).
+      if (PGRE.srs && PGRE.srs.slimReviewLog) PGRE.srs.slimReviewLog(store.state);
+      // A refusal must not stop the student's own saves: the state on disk
+      // is the one before, and it still fits.
+      ok = store.save({ trial: true });
     } catch (e) { ok = false; }
     quiet = false;
     next = store.state;
@@ -524,7 +540,7 @@ PGRE.sync = (function () {
     var store = PGRE.store, had = store.state._sync;
     if (s) store.state._sync = s; else delete store.state._sync;
     quiet = true;
-    var ok = store.save();
+    var ok = store.save({ trial: true });
     quiet = false;
     if (ok) {
       // Another tab may have written in the same instant and won.
@@ -605,6 +621,7 @@ PGRE.sync = (function () {
     return step(0, opts).then(function () {
       fails = 0;
       problem = '';
+      if (stopped && stopped.look) stopped = null;   // a newer version opened
     });
   }
 
@@ -865,9 +882,18 @@ PGRE.sync = (function () {
     });
   }
 
+  /* Nothing automatic any more until the user acts. After a version that
+     does not open, sync still looks at the list by itself (a 304 while it is
+     the same): another device may start the data anew above it. */
+  function halted() { return !!stopped && !stopped.look; }
+
   function note(e) {
     if (!config() || !sec || (e && e.user)) return;
-    if (e && e.sync === 'stop') { stopped = { code: e.code, text: e.message }; problem = ''; return; }
+    if (e && e.sync === 'stop') {
+      stopped = { code: e.code, text: e.message, look: M.own(UNREADABLE, e.code) && !!unreadable };
+      problem = '';
+      return;
+    }
     if (e && (e.sync === 'wait' || e.sync === 'again')) {
       if (!problem) failingSince = now();
       fails++;
@@ -882,7 +908,7 @@ PGRE.sync = (function () {
   }
 
   function auto(opts) {
-    if (!sec || !config() || stopped || now() < notBefore) { schedule(); return Promise.resolve(); }
+    if (!sec || !config() || halted() || now() < notBefore) { schedule(); return Promise.resolve(); }
     if (autoRun) {
       if (opts.force) autoOpts.force = true;   // the page is being hidden: send now
       return autoRun;
@@ -901,7 +927,7 @@ PGRE.sync = (function () {
 
   function schedule() {
     if (timer) { clearTimeout(timer); timer = null; }
-    if (!sec || !config() || stopped) return;
+    if (!sec || !config() || halted()) return;
     var at = document.visibilityState === 'hidden' ? Infinity : lastPoll + T.poll;
     var s = meta();
     if (dirtySince && joined(s)) {
@@ -985,7 +1011,8 @@ PGRE.sync = (function () {
 
   function forget() {
     sec = null;
-    pulled = offer = listCache = null;
+    pulled = offer = listCache = unreadable = null;
+    maxGen = 0;
     stopped = null;
     problem = '';
     notBefore = 0;
@@ -1218,6 +1245,42 @@ PGRE.sync = (function () {
     });
   }
 
+  /* The newest version does not open here: damaged, or written by a newer
+     build of the app. The way out is the WIPE rule's "Use this device's data
+     everywhere": a version above it with a new start (generation), so every
+     other device keeps a safety copy of its own data first and then takes
+     this one. A generation is never above the number of its version, so one
+     above that number is above every start so far, the unread one too. */
+  function rescue() {
+    return tryJob(function () {
+      if (!sec || !config()) throw sorry('This device is not connected.');
+      return userJob('Working…', function () {
+        PGRE.store.adoptDisk();
+        var s = meta();
+        if (!s || !(s.base || s.paused)) {
+          throw sorry('This device has not joined the synced data yet. Choose this on a device that has.');
+        }
+        return list(true).then(function (versions) {
+          var newest = top(versions);
+          if (newest.n < Math.max(num(s.seen), last().seen)) {
+            throw wait('stale', 'GitHub showed an older version than this device already knows. Try again in a moment.');
+          }
+          if (!unreadable || unreadable.n !== newest.n || unreadable.sha !== newest.sha) {
+            throw sorry('The newest synced version is another one now. Press Sync now first.');
+          }
+          unchanged(s);
+          var gen = Math.max(num(s.gen), maxGen, newest.n) + 1;
+          return push(versions, {}, { n: newest.n, gen: gen, ops: M.isObj(s.ops) ? s.ops : {} });
+        });
+      }).then(function () {
+        stopped = null;
+        unreadable = null;
+        emit();
+        return auto({ force: true });
+      });
+    });
+  }
+
   function sendEverywhere(versions, got, s, i) {
     if (got.env.gen > s.gen) {
       throw sorry('Another device has also started the data anew. Get the synced data back first, or ask this device again after that.');
@@ -1277,7 +1340,11 @@ PGRE.sync = (function () {
       out.mode = 'checking';
       out.line = 'Looking at the sync storage…';
     }
-    if (stopped) out.line = 'Sync stands still. ' + stopped.text;
+    if (stopped && stopped.look) {
+      out.unreadable = true;
+      out.canRescue = !!(s && (s.base || s.paused));
+      out.line = stopped.text + ' Sync looks again by itself for a newer version.';
+    } else if (stopped) out.line = 'Sync stands still. ' + stopped.text;
     // A short outage is normal and passes by itself: no reason is shown yet.
     else if (problem && (hardWait || now() >= failingSince + T.calm)) out.line += ' ' + problem;
     out.waiting = !!problem;
@@ -1306,6 +1373,7 @@ PGRE.sync = (function () {
     disconnect: disconnect,
     syncNow: syncNow,
     choose: choose,
+    rescue: rescue,
     safetyCopies: safetyCopies,
     restoreSafetyCopy: restoreSafetyCopy
   };

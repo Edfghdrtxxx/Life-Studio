@@ -173,6 +173,18 @@ assert(st.checkedToday === true && st.current === 5 && st.best === 9, 'status ch
 var st2 = fci.statusFrom(prior, '2026-08-04');
 assert(st2.checkedToday === false && st2.current === 5, 'status not checked, streak still live');
 
+// ——— another device a day ahead (Tokyo while this one is in Shanghai) ———
+console.log('\na check-in a day ahead, brought by sync');
+var ahead = { current: 6, best: 9, lastDay: '2026-08-04' };
+var ap = fci.apply(ahead, '2026-08-03');
+assert(ap.claimed === false && ap.bonus === 0, 'no second bonus for the day the other device already checked in');
+assert(ap.next.lastDay === '2026-08-04' && ap.next.current === 6, 'the later day stays the last one');
+assert(fci.liveStreak(ahead, '2026-08-03') === 6, 'live streak counts a day ahead like today');
+assert(fci.statusFrom(ahead, '2026-08-03').checkedToday === true, 'status: checked in (on the day ahead)');
+var far = { current: 6, best: 9, lastDay: '2026-08-20' };
+assert(fci.apply(far, '2026-08-03').claimed === true, 'a wrong clock far ahead does not block check-ins');
+assert(fci.liveStreak(far, '2026-08-03') === 0, 'a day far ahead is not a live streak');
+
 // ——— celebrateMessage fixed product copy ———
 console.log('\ncelebrateMessage');
 assert(fci.celebrateMessage({ claimed: false }) === '', 'no claim → empty message');

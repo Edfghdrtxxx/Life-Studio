@@ -721,6 +721,53 @@ function cases() {
   delete base.q.q9;
   out = M.merge(l, r, base, {});
   check('a key missing inside a present section is new on both sides: both add', out.questions.q9.attempts === 3, out.questions.q9);
+
+  // 6. What validate refuses, and the words it uses: the part, the record and
+  // the field, so whoever looks finds it at once.
+  currentMode = 'validate';
+  st = fresh('2026-07-14T08:00:00.000Z');
+  st.attempts = [0, 1, 2].map(function (i) {
+    return { ts: '2026-11-0' + (i + 1) + 'T08:00:00.000Z', qid: 'q' + i, topic: 'mechanics', picked: 1, answer: 1, correct: true,
+      ms: 1000, sid: null, mode: 'practice', confidence: null };
+  });
+  st.exams = [{ id: 'e1', startedAt: '2026-11-01T08:00:00.000Z', submittedAt: '2026-11-01T10:00:00.000Z', format: '70x120', order: ['q1'] },
+    { id: 'e2', startedAt: '2026-11-02T08:00:00.000Z', submittedAt: '2026-11-02T10:00:00.000Z', format: '70x120', order: ['q1'] }];
+  check('a good state passes', M.validate(st) === null, M.validate(st));
+  // gamify.recordAnswer pushes q.topic as it is: a question without a topic.
+  var nullTopic = clone(st);
+  nullTopic.today.topics = ['mechanics', null];
+  check('today\'s topics may hold null (a question without a topic)', M.validate(nullTopic) === null, M.validate(nullTopic));
+  nullTopic.today.topics = ['mechanics', { x: 1 }];
+  check('today\'s topics: an object is still refused', /^today, field topics/.test(String(M.validate(nullTopic))), M.validate(nullTopic));
+  nullTopic.today.topics = [7];
+  check('today\'s topics: a number is still refused', /^today, field topics/.test(String(M.validate(nullTopic))), M.validate(nullTopic));
+  var why = function (change) { var x = clone(st); change(x); return M.validate(x); };
+  check('the reason names the row and the field of an answer',
+    why(function (x) { x.attempts[2].correct = 'yes'; }) === 'attempts, row 2, field correct',
+    why(function (x) { x.attempts[2].correct = 'yes'; }));
+  check('the reason names the row and the field of an exam',
+    why(function (x) { x.exams[1].format = 70; }) === 'exams, row 1, field format', why(function (x) { x.exams[1].format = 70; }));
+  check('an answer without its time', why(function (x) { delete x.attempts[0].ts; }) === 'attempts, row 0, field ts',
+    why(function (x) { delete x.attempts[0].ts; }));
+  check('a row that is not a record', why(function (x) { x.attempts[1] = null; }) === 'attempts, row 1',
+    why(function (x) { x.attempts[1] = null; }));
+  check('an entry of a map names its key and field',
+    why(function (x) { x.questions.q7 = { attempts: 'many' }; }) === 'questions, entry "q7", field attempts',
+    why(function (x) { x.questions.q7 = { attempts: 'many' }; }));
+  check('a setting of another type', why(function (x) { x.settings.paceTargetSec = 'x'; }) === 'settings, field paceTargetSec',
+    why(function (x) { x.settings.paceTargetSec = 'x'; }));
+  check('xp is named by itself', why(function (x) { x.xp = -1; }) === 'xp', why(function (x) { x.xp = -1; }));
+  check('a long key is cut short in the reason', String(why(function (x) { x.questions[new Array(200).join('k')] = 'x'; })).length < 120);
+  // check(): every problem, for an agent at the console before connecting.
+  var many = clone(st);
+  many.attempts[0].correct = 'no';
+  many.exams[0].order = 'x';
+  many._sync = { anything: true };    // never sent: not checked
+  many.timer = 'device only';
+  var found = typeof M.check === 'function' ? M.check(many) : null;
+  check('check() lists every problem of a state', Array.isArray(found) && found.length === 2 &&
+    found[0] === 'attempts, row 0, field correct' && found[1] === 'exams, row 0, field order', found);
+  check('check() of a good state is an empty list', typeof M.check === 'function' && M.check(st).length === 0);
 }
 
 /* ——— Run ——— */

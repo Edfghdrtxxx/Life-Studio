@@ -576,9 +576,13 @@ PGRE.syncMerge = (function () {
     var theirs = r.filter(function (x) {
       return isObj(x) && (lIds[ID.cardReviews(x)] || !(lFloor && reviewKey(x) < lFloor));
     });
-    return mergeList(mine, theirs, { id: ID.cardReviews, order: reviewKey })
+    return mergeList(mine, theirs, { id: ID.cardReviews, order: reviewKey, both: slimmer })
       .filter(function (x) { return !(x.op && own(undos, x.op)); });
   }
+  /* One review on both sides, with and without `prev` (srs.slimReviewLog
+     drops it where no undo can use it any more): the row without it, on
+     both devices, so the two never trade it back and forth. */
+  function slimmer(l, r) { return own(l, 'prev') && !own(r, 'prev') ? r : (own(r, 'prev') && !own(l, 'prev') ? l : r); }
 
   /* The rules two tabs of one browser already use are right for these parts:
      cards, notes, the student's own cards, bookmarks, deletion markers, undone
@@ -963,22 +967,45 @@ PGRE.syncMerge = (function () {
     return null;
   }
 
+  /* null, or what is wrong: the part, and where there is one the record
+     ("row 12" of a list, "entry "q7"" of a map) and its field, so whoever
+     looks finds it at once: "attempts, row 1203, field correct". */
   function validate(st) {
-    if (!isObj(st)) return 'not a study state';
-    var bad = scan(st);
-    if (bad) return bad;
-    if (typeof st.xp !== 'number' || !isFinite(st.xp) || st.xp < 0 || st.xp > CAP || !isObj(st.today)) return 'xp or today';
+    var out = problems(st, 1);
+    return out.length ? out[0] : null;
+  }
+
+  /* Every problem of a state that sync would refuse to send, for whoever
+     looks before connecting a device (in the browser console:
+     PGRE.syncMerge.check()). `state` is the live state by default; what
+     never leaves the device is not looked at. An empty list: nothing. */
+  function check(state) {
+    if (state === undefined) state = PGRE.store && PGRE.store.state;
+    if (!isObj(state)) return ['not a study state'];
+    var copy;
+    try { copy = clone(syncedPart(state)); } catch (e) { return ['not a study state']; }
+    return problems(copy, 200);
+  }
+
+  function problems(st, max) {
+    var out = [];
+    function bad(what) { if (out.length < max) out.push(what); return out.length >= max; }
+    if (!isObj(st)) return ['not a study state'];
+    var wrong = scan(st);
+    if (wrong) return [wrong];
+    if (typeof st.xp !== 'number' || !isFinite(st.xp) || st.xp < 0 || st.xp > CAP) return ['xp'];
+    if (!isObj(st.today)) return ['today'];
     var d = PGRE.store.defaults(), i, k;
     for (k in d) {
       if (!own(d, k) || DEVICE_KEYS.indexOf(k) !== -1 || !own(st, k)) continue;
-      if (Array.isArray(d[k]) ? !Array.isArray(st[k]) : (isObj(d[k]) && !isObj(st[k]))) return k;
+      if (Array.isArray(d[k]) ? !Array.isArray(st[k]) : (isObj(d[k]) && !isObj(st[k]))) return [k];
     }
     // A state from this app always carries these; their absence would make
     // load() treat the data as older than it is and reset parts of it.
     var need = ['questions', 'topics', 'cards', 'settings', 'attempts', 'sessions', 'exams',
       'daysActive', 'cardReviews', 'studyLog', 'migrations'];
-    for (i = 0; i < need.length; i++) if (!own(st, need[i])) return need[i];
-    if (!own(st.migrations, 'ankiReset2026')) return 'migrations';
+    for (i = 0; i < need.length; i++) if (!own(st, need[i])) return [need[i]];
+    if (!own(st.migrations, 'ankiReset2026')) return ['migrations, entry "ankiReset2026"'];
 
     function isNum(v) { return typeof v === 'number' && isFinite(v); }
     // A counter of this app never comes near CAP; a larger one is not real,
@@ -994,7 +1021,7 @@ PGRE.syncMerge = (function () {
     function every(test) {
       return function (v) {
         if (Array.isArray(v)) return v.every(test);
-        return isObj(v) && Object.keys(v).every(function (k) { return v[k] == null || test(v[k]); });
+        return isObj(v) && Object.keys(v).every(function (key) { return v[key] == null || test(v[key]); });
       };
     }
     var TYPE = {
@@ -1008,12 +1035,36 @@ PGRE.syncMerge = (function () {
     };
     /* The type of each field this app writes into such a record. A field may
        be absent or null: an older record lacks a newer field. */
+    var SPEC = {
+      // gamify.recordAnswer / recordExamAnswer, srs.setLastAssess.
+      attempts: { ts: 's', qid: 'id', topic: 'id', picked: 'n', answer: 'n', correct: 'b', ms: 'n',
+        sid: 'id', mode: 's', confidence: 's', tags: 'strs', assess: 'o' },
+      // exam-engine create, submit, markGuessed. The format is text: one this
+      // version does not know is shown under a plain name (js/view-exam.js).
+      exams: { id: 'id', startedAt: 's', submittedAt: 's', format: 's', source: 's', title: 's',
+        seed: 'n', order: 'ids', answers: 'numMap', flags: 'ids', guessed: 'ids', guessOrigin: 'strMap',
+        cursor: 'n', paused: 'b', durationSec: 'n', qSec: 'numMap', limitSec: 'n', raw: 'n', total: 'n',
+        scaledEst: 'n', scaledOfficial: 'b', missing: 'n', perTopic: 'topicRows' },
+      mistakes: { lastPick: 'n', wrongPicks: 'nums', srs: 'o' },
+      userCards: { id: 's', kind: 's', subject: 's', front: 's', back: 's', note: 's', name: 's',
+        createdAt: 's', updatedAt: 's' },
+      // A note was once its bare text; now { text, updatedAt } (js/notes.js).
+      notes: { text: 's', updatedAt: 's' },
+      cardNotes: { text: 's', updatedAt: 's' },
+      sessions: { id: 'id', mode: 's', topicId: 's', label: 's', pack: 's', startedAt: 's', endedAt: 's',
+        planned: 'n', answered: 'n', correct: 'n', xp: 'n' },
+      focusSessions: { startedAt: 's', endedAt: 's', seconds: 'n', goalMin: 'n', met: 'b' },
+      cardReviews: { d: 's', id: 's', g: 's', op: 's' },
+      log: { kind: 's', text: 's', xp: 'n', ts: 's' }
+    };
+    var COUNTED = { questions: Q_FIELDS, topics: T_FIELDS, mistakes: M_FIELDS };
+    /* '' when every field of the record has its type, else the first that has not. */
+    function fieldOf(spec, rec) {
+      for (var f in spec) if (own(spec, f) && rec[f] != null && !TYPE[spec[f]](rec[f])) return f;
+      return '';
+    }
     function shaped(spec) {
-      return function (rec) {
-        if (!isObj(rec)) return false;
-        for (var f in spec) if (own(spec, f) && rec[f] != null && !TYPE[spec[f]](rec[f])) return false;
-        return true;
-      };
+      return function (rec) { return isObj(rec) && fieldOf(spec, rec) === ''; };
     }
     function counted(fields) {
       return function (rec) {
@@ -1021,84 +1072,99 @@ PGRE.syncMerge = (function () {
       };
     }
     function months(m) {
-      return isObj(m) && Object.keys(m).every(function (s) {
-        return isObj(m[s]) && Object.keys(m[s]).every(function (f) { return isCount(m[s][f]); });
+      return isObj(m) && Object.keys(m).every(function (sub) {
+        return isObj(m[sub]) && Object.keys(m[sub]).every(function (f) { return isCount(m[sub][f]); });
       });
     }
-    // gamify.recordAnswer / recordExamAnswer, srs.setLastAssess.
-    var attempt = shaped({ ts: 's', qid: 'id', topic: 'id', picked: 'n', answer: 'n', correct: 'b', ms: 'n',
-      sid: 'id', mode: 's', confidence: 's', tags: 'strs', assess: 'o' });
-    // exam-engine create, submit, markGuessed. The format is text: one this
-    // version does not know is shown under a plain name (js/view-exam.js).
-    var exam = shaped({ id: 'id', startedAt: 's', submittedAt: 's', format: 's', source: 's', title: 's',
-      seed: 'n', order: 'ids', answers: 'numMap', flags: 'ids', guessed: 'ids', guessOrigin: 'strMap',
-      cursor: 'n', paused: 'b', durationSec: 'n', qSec: 'numMap', limitSec: 'n', raw: 'n', total: 'n',
-      scaledEst: 'n', scaledOfficial: 'b', missing: 'n', perTopic: 'topicRows' });
+    var exam = shaped(SPEC.exams);
     // A sitting in progress always has its questions (exam-engine create);
     // the exam room cannot open one without them.
-    function sitting(e) {
-      return exam(e) && (e.order == null || (Array.isArray(e.order) && e.order.length <= MAX_EXAM)) &&
-        (e.submittedAt != null || Array.isArray(e.order)) &&
-        optObj(e.answers) && (e.flags == null || Array.isArray(e.flags));
+    function sittingField(e) {
+      if (e.order != null && !(Array.isArray(e.order) && e.order.length <= MAX_EXAM)) return 'order';
+      if (e.submittedAt == null && !Array.isArray(e.order)) return 'order';
+      if (!optObj(e.answers)) return 'answers';
+      if (e.flags != null && !Array.isArray(e.flags)) return 'flags';
+      return '';
     }
-    var mistake = shaped({ lastPick: 'n', wrongPicks: 'nums', srs: 'o' });
-    // A note was once its bare text; now { text, updatedAt } (js/notes.js).
-    var note = shaped({ text: 's', updatedAt: 's' });
-    function noteRec(v) { return isStr(v) || note(v); }
+    function sitting(e) { return exam(e) && sittingField(e) === ''; }
+    function noteRec(v) { return isStr(v) || shaped(SPEC.notes)(v); }
     var rules = {
       questions: counted(Q_FIELDS), topics: counted(T_FIELDS),
-      mistakes: function (v) { return counted(M_FIELDS)(v) && mistake(v); },
+      mistakes: function (v) { return counted(M_FIELDS)(v) && shaped(SPEC.mistakes)(v); },
       cards: isObj,
-      userCards: shaped({ id: 's', kind: 's', subject: 's', front: 's', back: 's', note: 's', name: 's',
-        createdAt: 's', updatedAt: 's' }),
+      userCards: shaped(SPEC.userCards),
       notes: noteRec, cardNotes: noteRec,
       bookmarks: plain, formulaSuspended: plain,
       studyLog: isCount, timerStats: isCount, achievements: plain, migrations: plain, settings: plain,
       daysActive: function (v) { return typeof v === 'string'; },
-      attempts: function (a) { return attempt(a) && typeof a.ts === 'string'; },
-      sessions: shaped({ id: 'id', mode: 's', topicId: 's', label: 's', pack: 's', startedAt: 's', endedAt: 's',
-        planned: 'n', answered: 'n', correct: 'n', xp: 'n' }),
+      attempts: function (a) { return shaped(SPEC.attempts)(a) && typeof a.ts === 'string'; },
+      sessions: shaped(SPEC.sessions),
       exams: sitting,
-      focusSessions: shaped({ startedAt: 's', endedAt: 's', seconds: 'n', goalMin: 'n', met: 'b' }),
-      cardReviews: shaped({ d: 's', id: 's', g: 's', op: 's' }),
-      log: shaped({ kind: 's', text: 's', xp: 'n', ts: 's' }),
+      focusSessions: shaped(SPEC.focusSessions),
+      cardReviews: shaped(SPEC.cardReviews),
+      log: shaped(SPEC.log),
       contentMeta: isObj,
       tombstones: isObj, reviewUndos: isObj, formulaPinFacts: isObj, packReceipts: notNull,
       reviewMonths: months
     };
+    /* The field of a refused record, or '' when the record as a whole is wrong. */
+    function fieldWhy(part, rec) {
+      if (!isObj(rec)) return '';
+      var list = COUNTED[part] || [], j, f;
+      for (j = 0; j < list.length; j++) if (rec[list[j]] != null && !isCount(rec[list[j]])) return list[j];
+      if (SPEC[part] && (f = fieldOf(SPEC[part], rec))) return f;
+      if (part === 'attempts' && typeof rec.ts !== 'string') return 'ts';
+      if (part === 'exams') return sittingField(rec);
+      return '';
+    }
     for (k in rules) {
       if (st[k] == null) continue;
-      if (typeof st[k] !== 'object') return k;
-      var keys = Object.keys(st[k]);
-      for (i = 0; i < keys.length; i++) if (!rules[k](st[k][keys[i]])) return k;
+      if (typeof st[k] !== 'object') { if (bad(k)) return out; continue; }
+      var list = st[k], keys = Object.keys(list);
+      for (i = 0; i < keys.length; i++) {
+        if (rules[k](list[keys[i]])) continue;
+        var at = Array.isArray(list) ? 'row ' + keys[i] : 'entry ' + JSON.stringify(String(keys[i]).slice(0, 40));
+        var field = fieldWhy(k, list[keys[i]]);
+        if (bad(k + ', ' + at + (field ? ', field ' + field : ''))) return out;
+      }
     }
     var objects = ['reviewUndos', 'formulaPinFacts', 'formulaDay', 'formulaStudy', 'formulaStudyEnd',
       'lastAgentReceipt'];
-    for (i = 0; i < objects.length; i++) if (!optObj(st[objects[i]])) return objects[i];
+    for (i = 0; i < objects.length; i++) if (!optObj(st[objects[i]]) && bad(objects[i])) return out;
     var t = st.today;
-    if (!strOrNull(t.date) || (t.topics != null && !TYPE.ids(t.topics)) ||
-        (t.claimed != null && !Array.isArray(t.claimed)) || !optObj(t.qotd) ||
-        (t.qotd && !shaped({ qid: 'id', correct: 'b', picked: 'n' })(t.qotd))) return 'today';
-    var day = st.formulaDay;
-    if (day && ((day.reviewIds != null && !TYPE.ids(day.reviewIds)) || (day.newIds != null && !TYPE.ids(day.newIds)))) {
-      return 'formulaDay';
+    // gamify.recordAnswer adds the question's topic as it is: null for a
+    // question without one.
+    function topicList(v) { return Array.isArray(v) && v.every(function (x) { return x === null || isId(x); }); }
+    var todayField = !strOrNull(t.date) ? 'date' : (t.topics != null && !topicList(t.topics)) ? 'topics'
+      : (t.claimed != null && !Array.isArray(t.claimed)) ? 'claimed'
+      : (!optObj(t.qotd) || (t.qotd && !shaped({ qid: 'id', correct: 'b', picked: 'n' })(t.qotd))) ? 'qotd' : '';
+    if (!todayField) {
+      ['answered', 'correct', 'run', 'bestRun', 'planTasks', 'examAnswered'].some(function (f) {
+        if (t[f] != null && !isCount(t[f])) todayField = f;
+        return !!todayField;
+      });
     }
-    if (['answered', 'correct', 'run', 'bestRun', 'planTasks', 'examAnswered'].some(function (f) {
-      return t[f] != null && !isCount(t[f]);
-    })) return 'today';
+    if (todayField && bad('today, field ' + todayField)) return out;
+    var day = st.formulaDay;
+    if (day) {
+      var dayField = (day.reviewIds != null && !TYPE.ids(day.reviewIds)) ? 'reviewIds'
+        : (day.newIds != null && !TYPE.ids(day.newIds)) ? 'newIds' : '';
+      if (dayField && bad('formulaDay, field ' + dayField)) return out;
+    }
     var runs = ['streak', 'formulaCheckIn'];
     for (i = 0; i < runs.length; i++) {
-      var s = st[runs[i]];
-      if (s == null) continue;
-      if (!strOrNull(s.lastDay) || (s.current != null && !isCount(s.current)) ||
-          (s.best != null && !isCount(s.best))) return runs[i];
+      var run = st[runs[i]];
+      if (run == null) continue;
+      var runField = !strOrNull(run.lastDay) ? 'lastDay' : (run.current != null && !isCount(run.current)) ? 'current'
+        : (run.best != null && !isCount(run.best)) ? 'best' : '';
+      if (runField && bad(runs[i] + ', field ' + runField)) return out;
     }
     for (k in d.settings) {
       if (own(d.settings, k) && own(st.settings, k) && st.settings[k] != null &&
           (typeof st.settings[k] !== typeof d.settings[k] ||
-           (typeof st.settings[k] === 'number' && !isFinite(st.settings[k])))) return 'settings';
+           (typeof st.settings[k] === 'number' && !isFinite(st.settings[k]))) && bad('settings, field ' + k)) return out;
     }
-    return null;
+    return out;
   }
 
   return {
@@ -1117,6 +1183,7 @@ PGRE.syncMerge = (function () {
     pickSync: pickSync,
     replace: replace,
     applyInPlace: applyInPlace,
-    validate: validate
+    validate: validate,
+    check: check
   };
 })();

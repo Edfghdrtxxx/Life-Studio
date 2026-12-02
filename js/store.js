@@ -257,7 +257,13 @@ PGRE.store = {
       }
     }
     if (Array.isArray(disk.cardReviews)) {
-      st.cardReviews = unionArr(st.cardReviews || [], disk.cardReviews, J);
+      // A review is its op: the same row with and without `prev`
+      // (srs.slimReviewLog) is one row, and the copy without it stands.
+      var reviewId = function (r) { return r && r.op ? 'o' + r.op : J(r); };
+      var slim = Object.create(null);
+      disk.cardReviews.forEach(function (r) { if (r && r.op && !has(r, 'prev')) slim[r.op] = 1; });
+      (st.cardReviews || []).forEach(function (r) { if (r && r.op && slim[r.op] && has(r, 'prev')) delete r.prev; });
+      st.cardReviews = unionArr(st.cardReviews || [], disk.cardReviews, reviewId);
       // The same 8000-row cap srs.gradeCard keeps. The union puts the
       // sibling's rows after this tab's, so order by day (stable) before
       // keeping the newest. Rows that fall off fold into reviewMonths.
@@ -1031,6 +1037,11 @@ PGRE.store = {
     try {
       if (this.normalizeRecallState()) this.save();
     } catch (eNorm) { console.warn('Recall state normalize skipped', eNorm); }
+    // One row per review, and `prev` only where an undo can use it, so the
+    // state a phone has to hold shrinks too (srs.slimReviewLog).
+    try {
+      if (PGRE.srs && PGRE.srs.slimReviewLog && PGRE.srs.slimReviewLog(this.state)) this.save();
+    } catch (eSlim) { console.warn('Review log slimming skipped', eSlim); }
     // ITEM 5 — one-time Easy-interval recompute. Runs AFTER the try/catch so it
     // never trips the corruption-recovery path, and after migrate() has
     // backfilled settings.examDate. PGRE.srs is fully loaded before boot calls
@@ -1089,8 +1100,11 @@ PGRE.store = {
     else if (PGRE.normalizeTheme) st.settings.theme = PGRE.normalizeTheme(st.settings.theme);
   },
 
-  /* Returns true when the state reached localStorage. */
-  save: function () {
+  /* Returns true when the state reached localStorage. opts.trial: a write
+     that may be refused without saying so (js/sync.js, a synced state that
+     does not fit): a refusal leaves canWrite() and the warning as they were,
+     because the state on disk is still the last one saved. */
+  save: function (opts) {
     try {
       // Absorb a sibling tab's newer write before overwriting: without this
       // read-merge-write a stale heap clobbers work recorded in another tab.
@@ -1152,6 +1166,7 @@ PGRE.store = {
       } catch (syncErr) { /* sync is best-effort — do not flip _persistFailed */ }
       return true;
     } catch (e) {
+      if (opts && opts.trial) return false;
       console.error('Could not persist state', e);
       if (!this._persistFailed) {
         this._persistFailed = true;
@@ -1267,10 +1282,27 @@ PGRE.store = {
       String(d.getDate()).padStart(2, '0');
   },
 
-  /* Reset the today-counters when the calendar day changes. */
+  /* True when `day` is one or two days after `t` (default: today()). Another
+     device in a time zone ahead of this one (China and Japan), or with its
+     clock a little ahead, already studies on that day, and sync brings its
+     day here (js/sync-merge.js mergeToday: the later day stands). Further
+     ahead is a wrong clock, not a time zone. */
+  dayAhead: function (day, t) {
+    var n = function (s) {
+      var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(typeof s === 'string' ? s : '');
+      return m ? Math.round(Date.UTC(+m[1], +m[2] - 1, +m[3]) / 86400000) : NaN;
+    };
+    var gap = n(day) - n(t || this.today());
+    return gap >= 1 && gap <= 2;
+  },
+
+  /* Reset the today-counters when the calendar day changes. A day a little
+     ahead of this device's (dayAhead) is kept: resetting it would send this
+     device's earlier day back, and the devices would undo each other. This
+     device's answers then count on that day. */
   rollDay: function () {
     var t = this.today();
-    if (this.state.today.date !== t) {
+    if (this.state.today.date !== t && !this.dayAhead(this.state.today.date, t)) {
       this.state.today = { date: t, answered: 0, correct: 0, run: 0, bestRun: 0,
                            topics: [], planTasks: 0, notesVisited: false, claimed: [],
                            examAnswered: 0,
@@ -1283,26 +1315,36 @@ PGRE.store = {
      an explicit 'YYYY-MM-DD' lets a focus session that straddled local midnight
      re-touch the earlier day it credited (js/timer.js) so that day still lands
      in daysActive and keeps the streak intact. Call earlier days before later
-     ones so the streak counter chains correctly. */
+     ones so the streak counter chains correctly. A later study day known
+     already (another device ahead in its time zone, see dayAhead) stays the
+     last one: this day joins the run of study days that ends there. */
   touchDay: function (day) {
     var t = day || this.today();
     if (this.state.daysActive.indexOf(t) === -1) {
       this.state.daysActive.push(t);
       var s = this.state.streak;
-      if (s.lastDay === this.dayBefore(t)) s.current += 1;
-      else if (s.lastDay !== t) s.current = 1;
-      s.lastDay = t;
+      if (this.dayAhead(s.lastDay, t)) {
+        var had = Object.create(null), run = 0, d = s.lastDay;
+        this.state.daysActive.forEach(function (x) { had[x] = 1; });
+        while (had[d] && run < 100000) { run++; d = this.dayBefore(d); }
+        if (run > s.current) s.current = run;
+      } else {
+        if (s.lastDay === this.dayBefore(t)) s.current += 1;
+        else if (s.lastDay !== t) s.current = 1;
+        s.lastDay = t;
+      }
       if (s.current > s.best) s.best = s.current;
     }
     // secret: eve of battle
     if (t === '2026-10-27') this.state.flags.eveOfBattle = true;
   },
 
-  /* Streak shown on the dashboard: broken if the last study day is older than yesterday. */
+  /* Streak shown on the dashboard: broken if the last study day is older than
+     yesterday. A last study day a little ahead (dayAhead) counts as today. */
   liveStreak: function () {
     var s = this.state.streak;
     if (!s.lastDay) return 0;
-    if (s.lastDay === this.today() || s.lastDay === this.yesterday()) return s.current;
+    if (s.lastDay === this.today() || s.lastDay === this.yesterday() || this.dayAhead(s.lastDay)) return s.current;
     return 0;
   },
 

@@ -284,6 +284,18 @@ PGRE.views.settings = (function () {
         '</div>' +
         '<p class="meta">Your other devices keep their data until you decide.</p>';
     }
+    if (st.unreadable) {
+      ask += '<p class="meta">The newest synced version cannot be opened here. It may be damaged, or another ' +
+          'device may have written it with a newer version of Life Studio.</p>' +
+        '<p class="meta">If another device has a newer version, update this device first: reload this page. ' +
+          'Sync then looks again.</p>' +
+        (st.canRescue
+          ? '<p class="meta">If that does not help, use this device&rsquo;s data everywhere. It becomes the synced ' +
+              'data, and each other device keeps a safety copy of its own data first.</p>' +
+            '<div class="btn-row">' + syncButton('rescue', 'Use this device&rsquo;s data everywhere', 'btn-primary') + '</div>'
+          : '<p class="meta">If that does not help, open Settings on a device that has synced before. ' +
+              'There you can make that device&rsquo;s data the synced data.</p>');
+    }
     return ask + '<div class="btn-row">' +
       syncButton('now', 'Sync now') +
       (st.canShow ? syncButton('show', 'Show pairing code') : '') +
@@ -307,7 +319,8 @@ PGRE.views.settings = (function () {
       var st = PGRE.sync.status();
       line.textContent = st.line;
       if (passing && !st.waiting && !st.working) say('');   // the connection is back
-      var key = JSON.stringify([st.supported, st.connected, st.mode, st.canShow, st.emptyHere, st.here, st.there]);
+      var key = JSON.stringify([st.supported, st.connected, st.mode, st.canShow, st.emptyHere, st.here, st.there,
+        !!st.unreadable, !!st.canRescue]);
       if (key !== drawn) {
         drawn = key;
         body.innerHTML = syncBodyHTML(st);
@@ -376,6 +389,11 @@ PGRE.views.settings = (function () {
         if (!confirm('Replace the progress on all your devices with the progress of this device? ' +
           'Each of them keeps a safety copy first.')) return;
         run(PGRE.sync.choose('everywhere'));
+      },
+      rescue: function () {
+        if (!confirm('Make the data on this device the synced data for all your devices? ' +
+          'Each other device keeps a safety copy of its own data first, then takes this data.')) return;
+        run(PGRE.sync.rescue());
       },
       now: function () { run(PGRE.sync.syncNow()); },
       show: function () {

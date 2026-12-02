@@ -220,6 +220,8 @@ async function device(which, hub, opts) {
     await b.send('Network.setBlockedURLs', { urls: BLOCK }, sid);
     await b.send('Runtime.enable', {}, sid);
     await b.send('Page.enable', {}, sid);
+    // A device in another time zone (China and Japan are an hour apart).
+    if (opts.tz) await b.send('Emulation.setTimezoneOverride', { timezoneId: opts.tz }, sid);
     if (o.events) await b.send('Log.enable', {}, sid);
     // The page as if index.html had no Content-Security-Policy (a comparison run).
     if (o.bypassCSP) await b.send('Page.setBypassCSP', { enabled: true }, sid);
@@ -347,7 +349,7 @@ async function pair(opts) {
   var hub = createMockHub(opts.hub);
   await hub.listen();
   var P = { hub: hub };
-  P.A = await device(1, hub, { seed: opts.seed || richState(), timing: opts.timing, init: opts.init, clock: opts.clock1 });
+  P.A = await device(1, hub, { seed: opts.seed || richState(), timing: opts.timing, init: opts.init, clock: opts.clock1, tz: opts.tz1 });
   P.a = await P.A.open();
   await connectFirst(P.a, hub);
   await P.a.click('[data-sync="seed"]');
@@ -355,7 +357,7 @@ async function pair(opts) {
   await idle(P.a);
   P.code = await pairingCode(P.a);
   if (!opts.only1) {
-    P.B = await device(2, hub, { timing: opts.timing, init: opts.init, clock: opts.clock2 });
+    P.B = await device(2, hub, { timing: opts.timing, init: (opts.init || '') + (opts.init2 || ''), clock: opts.clock2, tz: opts.tz2 });
     P.b = await P.B.open();
     await pasteCode(P.b, P.code);
     await P.b.click('[data-sync="use"]');
@@ -364,7 +366,7 @@ async function pair(opts) {
     await P.b.go('#/');
   }
   await P.a.go('#/');
-  if (!opts.timing) eq('pairing made exactly one version', hub.versions(), [1]);
+  if (!opts.timing && !opts.moreVersions) eq('pairing made exactly one version', hub.versions(), [1]);
   P.close = async function () { await P.A.close(); if (P.B) await P.B.close(); await hub.close(); };
   return P;
 }
@@ -2045,6 +2047,195 @@ test('size and speed with a large state (about 1.4 million characters)', async f
   console.log('    milliseconds on this computer: ' + JSON.stringify(speed));
   check('no step takes longer than half a second here', Object.keys(speed).every(function (k) { return speed[k] < 500; }), speed);
   await settled(P, 'large state');
+  await P.close();
+});
+
+/* An iPhone keeps about 5 MB of localStorage for one site: 2,621,440
+   characters (UTF-16), all keys and values together. A page of device 2 gets
+   this before the app starts; window.__lsLimit lowers it in a case. */
+var IOS_LIMIT = 2621440;
+var PHONE_ROOM = '(function () { var real = Storage.prototype.setItem; window.__lsLimit = ' + IOS_LIMIT + ';' +
+  'Storage.prototype.setItem = function (k, v) {' +
+  ' if (this === window.localStorage) {' +
+  '  var total = String(k).length + String(v).length, i, key;' +
+  '  for (i = 0; i < this.length; i++) { key = this.key(i); if (key !== String(k)) total += key.length + (this.getItem(key) || "").length; }' +
+  '  if (total > window.__lsLimit) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");' +
+  ' }' +
+  ' return real.apply(this, arguments); }; })();';
+var USED = '(function () { var t = 0, i, k; for (i = 0; i < localStorage.length; i++) { k = localStorage.key(i); t += k.length + localStorage.getItem(k).length; } return t; })()';
+function withPrev(rows) { return rows.filter(function (r) { return r && Object.prototype.hasOwnProperty.call(r, 'prev'); }).length; }
+
+test('an iPhone joins a heavy state (8000 reviews, 3000 answers) and goes on studying and syncing', async function () {
+  // Made the way the app makes it (srs.gradeCard), with prev on every review
+  // row, as builds before the rule wrote it.
+  var heavy = require('./test-review-log-size.js').heavyState({ fat: true });
+  console.log('    device 1 starts with ' + heavy.text.length + ' characters');
+  var P = await pair({ seed: heavy.state, init2: PHONE_ROOM });
+  var s2 = await P.b.status();
+  eq('the phone joined', s2.mode, 'on');
+  if (s2.mode !== 'on') {
+    console.log('    the phone says: ' + s2.line);
+    await P.close();
+    return;
+  }
+  var disk1 = await P.a.disk(), used = await P.b.ev(USED), text = await P.b.ev('localStorage.getItem("pgre-state-v1").length');
+  console.log('    device 1 now stores ' + JSON.stringify(disk1).length + ' characters, ' + withPrev(disk1.cardReviews) + ' review rows with prev');
+  console.log('    the phone stores ' + text + ' characters of state, ' + used + ' in all, of ' + IOS_LIMIT);
+  var live = await P.b.live();
+  eq('the phone has every review and answer', [live.cardReviews.length, live.attempts.length], [8000, 3000]);
+  // The phone studies: a grade, its undo, a grade again, an answer.
+  var card = live.cardReviews[live.cardReviews.length - 1].id;
+  var op = await P.b.ev(ACT.grade(card, 'again'));
+  eq('the phone undoes its grade', await P.b.ev(ACT.undo(op)), true);
+  await P.b.ev(ACT.grade(card, 'good'));
+  await P.b.ev(ACT.answer('q0', true));
+  check('the phone saves', await P.b.ev('PGRE.store.canWrite()'));
+  await ok(P.b);
+  await P.a.ev(ACT.answer('q1', false));
+  await ok(P.a);
+  var end = await settled(P, 'heavy state');
+  eq('every answer once', end.attempts.length, 3002);
+  // A build without the rule on device 1 sends prev on every row again.
+  var prevs = {};
+  heavy.state.cardReviews.forEach(function (r) { prevs[r.op] = r.prev; });
+  await P.a.ev('PGRE.srs.slimReviewLog = function () { return false; }; (function (prevs) { PGRE.store.state.cardReviews.forEach(function (r) {' +
+    ' if (Object.prototype.hasOwnProperty.call(prevs, r.op)) r.prev = prevs[r.op]; }); })(' + JSON.stringify(prevs) + '); 1');
+  await P.a.ev(ACT.answer('q2', true));
+  await ok(P.a);
+  var sent = await openVersion(P.hub, P.code, P.hub.versions().slice(-1)[0]);
+  check('that version carries prev on nearly every row', withPrev(sent.state.cardReviews) > 7000, withPrev(sent.state.cardReviews));
+  eq('the phone takes it in', await P.b.sync(), 'ok');
+  check('and keeps prev only where an undo can use it', withPrev((await P.b.live()).cardReviews) < 1000, withPrev((await P.b.live()).cardReviews));
+  end = await settled(P, 'after a version of an older build');
+  eq('every answer once', end.attempts.length, 3003);
+  used = await P.b.ev(USED);
+  var row = Math.round(JSON.stringify(end.attempts).length / end.attempts.length);
+  console.log('    with 8000 reviews and 3003 answers the phone stores ' + used + ' characters; room for about ' +
+    Math.floor((IOS_LIMIT - used - JSON.stringify((await P.b.live())._sync.base).length) / (row + 17)) + ' more answers of ' + row + ' characters');
+  check('it fits with room to spare', used < IOS_LIMIT * 0.75, used);
+  await P.close();
+});
+
+test('the phone has no room for a large synced state: the student\'s own saves go on', async function () {
+  var P = await pair({ init2: PHONE_ROOM });
+  var used = await P.b.ev(USED);
+  await P.b.ev('window.__lsLimit = ' + (used + 8000) + '; 1');
+  await P.a.ev('for (var i = 0; i < 300; i++) PGRE.gamify.recordAnswer({ id: "big" + i, topic: "mechanics", answer: 2 }, true, 50000, ' +
+    '{ picked: 2, sid: null, mode: "practice" }); 1');
+  await ok(P.a);
+  var r = await P.b.sync();
+  check('the phone says it has no room for the synced data', /no room left/.test(r), r);
+  check('the student may still save', await P.b.ev('PGRE.store.canWrite()'));
+  check('no warning that saving fails', !(await P.b.ev('!!document.querySelector("#toasts .toast-error")')));
+  var n0 = (await P.b.disk()).attempts.length;
+  var xp = await P.b.ev('PGRE.gamify.recordAnswer({ id: "q3", topic: "mechanics", answer: 2 }, true, 50000, { picked: 2, sid: null, mode: "practice" })');
+  check('an answer given right after is recorded', xp !== null, xp);
+  eq('and it is on disk', (await P.b.disk()).attempts.length, n0 + 1);
+  await P.b.ev('window.__lsLimit = ' + IOS_LIMIT + '; 1');
+  var end = await settled(P, 'with room again');
+  eq('every answer of both devices once', end.attempts.length, 40 + 300 + 1);
+  await P.close();
+});
+
+test('two devices on different dates (Shanghai and Tokyo): nothing goes back and forth, is reset or paid twice', async function () {
+  // 15:30 UTC: 23:30 in Shanghai, 00:30 of the next day in Tokyo.
+  var at = new Date();
+  at.setUTCHours(15, 30, 0, 0);
+  if (at.getTime() < Date.now()) at = new Date(at.getTime() + 86400000);
+  var shift = at.getTime() - Date.now(), i;
+  function dayIn(tz) { return at.toLocaleDateString('en-CA', { timeZone: tz }); }
+  var D = dayIn('Asia/Shanghai'), D1 = dayIn('Asia/Tokyo');
+  function runTo(days, last) {
+    var have = {}, n = 0, d = new Date(last + 'T12:00:00Z');
+    days.forEach(function (x) { have[x] = 1; });
+    while (have[d.toISOString().slice(0, 10)]) { n++; d = new Date(d.getTime() - 86400000); }
+    return n;
+  }
+  var P = await pair({ clock1: shift, clock2: shift, tz1: 'Asia/Shanghai', tz2: 'Asia/Tokyo', moreVersions: true });
+  eq('the dates of the two devices', [await P.a.ev('PGRE.store.today()'), await P.b.ev('PGRE.store.today()')], [D, D1]);
+  // Every daily challenge paid, with the day it was paid for.
+  var claims = 'window.__claims = []; (function (real) { PGRE.store.log = function (kind, text) {' +
+    ' if (kind === "challenge") window.__claims.push(PGRE.store.state.today.date + " " + text); return real.apply(this, arguments); }; })(PGRE.store.log); 1';
+  await P.a.ev(claims);
+  await P.b.ev(claims);
+  for (i = 0; i < 3; i++) await P.b.ev(ACT.answer('q' + (20 + i), true));
+  await ok(P.b);
+  await ok(P.a);
+  for (i = 0; i < 8; i++) await P.a.ev(ACT.answer('q' + i, true));
+  var a = await P.a.live();
+  eq('device 1 counts its answers into the later day', [a.today.date, a.today.answered], [D1, 11]);
+  check('device 1 shows the streak of the study days, not 0', a.streak.lastDay === D1 && a.streak.current === runTo(a.daysActive, D1) &&
+    a.streak.current > 0 && await P.a.ev('PGRE.store.liveStreak()') === a.streak.current,
+    [a.streak, await P.a.ev('PGRE.store.liveStreak()'), runTo(a.daysActive, D1)]);
+  await ok(P.a);
+  await ok(P.b);
+  for (i = 0; i < 2; i++) { await P.a.sync(); await P.b.sync(); }
+  var before = P.hub.writes();
+  for (i = 0; i < 3; i++) {
+    await ok(P.a);
+    await P.a.ev('PGRE.route(); 1');
+    await ok(P.b);
+    await P.b.ev('PGRE.route(); 1');
+  }
+  eq('three more rounds, with the screens drawn again, write nothing to the hub', P.hub.writes() - before, 0);
+  a = await P.a.live();
+  var b = await P.b.live();
+  eq('today\'s counters are not reset on device 1', [a.today.date, a.today.answered], [D1, 11]);
+  eq('nor on device 2', [b.today.date, b.today.answered], [D1, 11]);
+  check('the dashboard of device 1 shows the streak', /\d+-day streak/.test(await P.a.text('#today-lead')), await P.a.text('#today-lead'));
+  for (i = 0; i < 8; i++) await P.a.ev(ACT.answer('q' + (8 + i), true));
+  await ok(P.a);
+  await ok(P.b);
+  var paid = (await P.a.ev('window.__claims')).concat(await P.b.ev('window.__claims'));
+  check('no daily challenge is paid twice', paid.length > 0 && paid.length === new Set(paid).size, paid);
+  var end = await settled(P, 'on two dates');
+  eq('today at the end', [end.today.date, end.today.answered], [D1, 19]);
+  await P.close();
+});
+
+test('an unreadable newest version: "Use this device\'s data everywhere" is the way out', async function () {
+  var P = await pair({ timing: { poll: 400 } });
+  await P.b.ev(ACT.note('q30', 'only on device 2, not sent yet'));
+  var good = await openVersion(P.hub, P.code, 1);
+  // Written by a newer build of the app: a field of a type this build refuses.
+  var newer = JSON.parse(JSON.stringify(good));
+  newer.n = 2;
+  newer.state.attempts[3].correct = 'a newer kind of answer';
+  P.hub.putVersion(2, await forge(P.code, 2, JSON.stringify(newer)));
+  await P.a.until('PGRE.sync.status().error === "invalid"', 'device 1 to stop at the version it cannot read');
+  await P.b.until('PGRE.sync.status().error === "invalid"', 'device 2 to stop too');
+  check('the reason names the record', /attempts, row 3, field correct/.test((await P.b.status()).line), (await P.b.status()).line);
+  await P.a.go('#/settings');
+  await P.a.until('!!document.querySelector(\'[data-sync="rescue"]\')', 'the way out in Settings');
+  var words = await P.a.text('#sync-card');
+  check('Settings explains it in plain words, with the advice to update first', /newer version of Life Studio/.test(words) &&
+    /reload/i.test(words) && /safety copy/.test(words), words);
+  await P.a.click('[data-sync="rescue"]');
+  await P.a.until('PGRE.sync.status().mode === "on" && PGRE.sync.status().error === "" && PGRE.sync.status().working === ""', 'device 1 to send its data');
+  var asked = P.A.dialogs.slice(-1)[0] || '';
+  check('a confirmation says what happens', /synced data/.test(asked) && /safety copy/.test(asked), P.A.dialogs);
+  var top = P.hub.versions().slice(-1)[0], env = await openVersion(P.hub, P.code, top);
+  eq('a new version above the unreadable one', top, 3);
+  check('a new start above every generation so far', env.gen > 2, env.gen);
+  await P.a.go('#/');
+  // Device 2 looks again by itself and takes the new start, keeping a safety copy first.
+  await P.b.until('PGRE.store.state._sync && PGRE.store.state._sync.gen === ' + env.gen + ' && !PGRE.sync.status().error', 'device 2 to take the new start', 20000);
+  var copies = await P.b.copies();
+  check('device 2 kept a safety copy of its own data first', copies.length >= 2 && /replaced/.test(copies[0].why), copies);
+  var end = await settled(P, 'after the way out');
+  check('the note that only device 2 had is in its safety copy, not in the data', !end.notes.q30);
+  // The other way round: a damaged version, and device 2 chooses.
+  P.hub.putVersion(top + 1, Buffer.alloc(400, 9));
+  await P.b.until('PGRE.sync.status().error === "decrypt"', 'device 2 to stop at a damaged version');
+  await P.a.until('PGRE.sync.status().error === "decrypt"', 'device 1 to stop too');
+  await P.b.ev(ACT.note('q31', 'device 2 writes after the damage'));
+  await P.b.go('#/settings');
+  await P.b.click('[data-sync="rescue"]');
+  await P.b.until('PGRE.sync.status().mode === "on" && PGRE.sync.status().error === "" && PGRE.sync.status().working === ""', 'device 2 to send its data');
+  await P.b.go('#/');
+  await P.a.until('!!PGRE.store.state.notes.q31 && !PGRE.sync.status().error', 'device 1 to take it', 20000);
+  end = await settled(P, 'after the second way out');
+  check('the note written after the damage is everywhere', !!end.notes.q31);
   await P.close();
 });
 

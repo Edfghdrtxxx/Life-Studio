@@ -610,8 +610,10 @@ PGRE.gamify = {
 
   /* Award bonuses for challenges that just crossed the line. */
   checkChallenges: function () {
-    var td = PGRE.store.state.today;
+    // todaysChallenges() rolls the day first: read today after it, or a claim
+    // lands in the day that was just replaced and is paid again.
     var list = this.todaysChallenges();
+    var td = PGRE.store.state.today;
     var self = this;
     list.forEach(function (c) {
       if (c.done && !c.claimed) {
