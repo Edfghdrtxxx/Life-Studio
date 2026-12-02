@@ -58,10 +58,12 @@ PGRE.sync = (function () {
   // 'unusable': a version this build cannot use (it opened, but what is in it
   // is refused; or the file is too large): perhaps written by a newer or an
   // older build. Every round reads it again, and sync looks by itself for a
-  // newer one. Settings offers this device's data everywhere only where the
-  // writer is not newer (overUnusable): never over a version that names a
-  // newer data format; without an envelope to read, only where the offline
-  // layer found no newer build of Life Studio (newestBuild).
+  // newer one. A version that names a newer data format is one too, even
+  // where its checks pass (unseal). Settings offers this device's data
+  // everywhere only where the writer is not newer (overUnusable): never over a
+  // version that names a newer data format; over an older one only behind a
+  // warning; without an envelope to read, only where the offline layer found
+  // no newer build of Life Studio (newestBuild).
   var UNREADABLE = { decrypt: 1 };
   var LOOK = { decrypt: 1, unusable: 1 };
   var offer = null;            // not joined: what the hub holds (pulled, or { n: 0 })
@@ -160,7 +162,12 @@ PGRE.sync = (function () {
       }).catch(function (e) {
         throw e && e.sync ? e : unusable('The synced data is not a study state this app can use (it cannot be unpacked or read).', true);
       }).then(function (env) {
-        try { checkEnvelope(env, n); } catch (e) { e.format = writerFormat(env); throw e; }
+        // A version that names a newer data format: its rules may not be the
+        // rules of this build, even where its checks pass. This build takes
+        // nothing in and sends nothing until it is updated.
+        var format = writerFormat(env);
+        if (format !== null && format > M.FORMAT) throw newer(format);
+        try { checkEnvelope(env, n); } catch (e) { e.format = format; throw e; }
         return env;
       });
     }, function () {
@@ -173,11 +180,18 @@ PGRE.sync = (function () {
       'Life Studio on this device and on your other devices may help. Nothing was changed on this device.');
   }
 
+  function newer(format) {
+    var e = stop('unusable', 'A newer version of Life Studio wrote the synced data. This version takes nothing in and ' +
+      'sends nothing until it is updated: update Life Studio on this device. Nothing was changed on this device.');
+    e.format = format;
+    return e;
+  }
+
   /* The data format of the build that wrote a version it opened (FORMAT in
      js/sync-merge.js): 0 when the envelope names none (a build from before the
      field), Infinity when it names none that this build can compare or the
      envelope is not of this layout (a newer build), null when the content is
-     no envelope at all. Read only when this build cannot use the version. */
+     no envelope at all. Read on every version that opens. */
   function writerFormat(env) {
     if (!M.isObj(env)) return null;
     if (env.v !== 1) return Infinity;
@@ -1364,18 +1378,20 @@ PGRE.sync = (function () {
   /* The way out over a version that opened but that this build cannot use
      overwrites what may be the work of a newer build of Life Studio, on every
      device. Its envelope names the data format of its writer (writerFormat):
-     a newer one, never; this one, an older one or none, at once: this build is
-     not older than the writer, whatever the site serves. Content that is no
-     envelope names nothing: only where the offline layer looked at the site
-     just now, and the look finished and found no newer build than the one
-     this page runs (PGRE.pwa.checkForUpdate answers 'none'). Without the layer
-     (file://, a plain development server) nothing here can tell. */
+     a newer one, never; this one, an older one or none, without an update
+     check: this build is not older than the writer, whatever the site serves.
+     Over an older one Settings first says to update the device that wrote it,
+     and asks only behind a warning: its newest work is replaced and kept only
+     in a safety copy there. Content that is no envelope names nothing: only
+     where the offline layer looked at the site just now, and the look finished
+     and found no newer build than the one this page runs
+     (PGRE.pwa.checkForUpdate answers 'none'). Without the layer (file://, a
+     plain development server) nothing here can tell. */
+  var NEWER = 'A newer version of Life Studio wrote the synced data. Update Life Studio on this device, ' +
+    'then press Sync now. Nothing was sent.';
   function overUnusable(r) {
     if (r.format === null) return newestBuild();   // no envelope to read: only the site can tell
-    if (r.format > M.FORMAT) {
-      throw sorry('A newer version of Life Studio wrote the newest synced version. Update Life Studio on this device, ' +
-        'then press Sync now. Nothing was sent.');
-    }
+    if (r.format > M.FORMAT) throw sorry(NEWER);
     return null;
   }
 
@@ -1392,6 +1408,10 @@ PGRE.sync = (function () {
     ]).catch(function () { return 'unknown'; }).then(function (r) {
       if (r === 'ready') {
         throw sorry('An update of Life Studio is waiting on this device. Update first: press "Update now". Nothing was sent.');
+      }
+      if (r === 'barred') {
+        throw sorry('A newer version of Life Studio did not start on this device, so the app went back to this version. ' +
+          'The Library page can offer it again. Nothing was sent.');
       }
       if (r !== 'none') {
         throw sorry('This device could not check whether a newer version of Life Studio exists. Nothing was sent. ' +
@@ -1421,6 +1441,8 @@ PGRE.sync = (function () {
         if (p && got.n >= p.n && M.own(got.env.lastOps, cfg.id) && got.env.lastOps[cfg.id] === p.op) named = true;
         return from(i + 1);
       }, function (e) {
+        // One that names a newer format proves that a newer build exists: stop.
+        if (e && e.code === 'unusable' && e.format > M.FORMAT) throw sorry(NEWER);
         if (e && e.sync === 'stop' && M.own(LOOK, e.code)) return from(i + 1);
         throw e;
       });
@@ -1504,7 +1526,8 @@ PGRE.sync = (function () {
     if (stopped && stopped.look) {
       // Does not open with the key: the way out, on a device that syncs.
       // Opened, but this build cannot use it: an update may help. The way out
-      // only where the writer is not newer (overUnusable).
+      // only where the writer is not newer (overUnusable). older: an older
+      // build wrote it, and Settings asks for an update there first.
       if (M.own(UNREADABLE, stopped.code)) {
         out.unreadable = true;
         out.canRescue = joined(s);
@@ -1513,6 +1536,7 @@ PGRE.sync = (function () {
         // newer: a newer build wrote it. checkFirst: no envelope to read, so
         // the way out waits for the update check (newestBuild).
         out.newer = !!refused && refused.format !== null && refused.format > M.FORMAT;
+        out.older = !!refused && refused.format !== null && refused.format < M.FORMAT;
         out.checkFirst = !!refused && refused.format === null;
         out.canRescue = joined(s) && !!refused && !out.newer && (!out.checkFirst || !!(PGRE.pwa && PGRE.pwa.enabled));
       }
