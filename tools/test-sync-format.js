@@ -11,8 +11,8 @@
      page exports it: a wrapper counts) and every declaration that reaches
      (validate, problems with its SPEC table, Q_FIELDS, T_FIELDS, M_FIELDS,
      ...). A name counts as reached when the code uses it, not after a dot.
-     Comments, white space and the wording of messages (see words()) do not
-     count. Run with --show to list them.
+     Comments, white space and the wording of messages in error calls and
+     returns (see words()) do not count. Run with --show to list them.
    - the type of each part of PGRE.store.defaults() and of each setting there,
      which problems() compares a state with;
    - the behaviour: validate on tools/sync-format-sample.js (made-up data)
@@ -25,21 +25,25 @@
    (20_docs/Project Docs/IPHONE-SYNC.md, Known open items).
 
    When the fingerprint changes: raise FORMAT in js/sync-merge.js by one, and
-   add a line { format, scheme, fingerprint } at the end of HISTORY below. When
-   only the way this file takes the fingerprint changes, and no file in js/
-   changes in the same change, raise SCHEME instead and add a line with the
-   same format. Put the code of the scheme before into SCHEMES: each scheme
-   with a line of the format in use must stay there (the test fails without
-   it), and must still give the value recorded for it, so a new scheme cannot
-   hide a change of the checks. Schemes 1 and 2 read the wording of messages:
-   what they give on the code without wording is in withoutWording of the
-   line of scheme 3 (taken while they still gave the values of their own
-   lines; --values prints it). Once FORMAT is raised, the schemes before the
-   one in use can go. Never change a line that is there: a build with that
-   format exists. A fingerprint may come again under another format (a change
-   taken back).
+   add a line { format, scheme, fingerprint } at the end of HISTORY below.
+   Never change a line that is there: a build with that format exists. A
+   fingerprint may come again under another format (a change taken back).
 
-   Run: node tools/test-sync-format.js [--show] [--values] */
+   To change how this file takes the fingerprint (SCHEME), in a change where
+   no file in js/ changes:
+   1. Keep the scheme in use, N, as a frozen copy: from the commit that added
+      its line, take this file as tools/sync-format-schemeN.js and the sample
+      as tools/sync-format-schemeN-sample.js (git show COMMIT:tools/...), and
+      add  N: require('./sync-format-schemeN.js').value  to SCHEMES. Never
+      edit a kept copy.
+   2. Change this file, raise SCHEME by one, and add a line with the same
+      format and the new fingerprint.
+   Each scheme from 3 on with a line of the format in use must stay in
+   SCHEMES and still give the value of its line, or the test fails: a new
+   scheme cannot hide a change of the checks. Once FORMAT is raised, the kept
+   copies can go.
+
+   Run: node tools/test-sync-format.js [--show] */
 'use strict';
 
 var fs = require('fs');
@@ -53,8 +57,7 @@ var SCHEME = 3;
 var HISTORY = [
   { format: 1, fingerprint: '663beaf7ac4be112' },   // scheme 1
   { format: 1, scheme: 2, fingerprint: '4144a7a8b71cd244' },
-  { format: 1, scheme: 3, fingerprint: '3241b33b0fdedde5',
-    withoutWording: { 1: 'bcd4c05151357de7', 2: '3241b33b0fdedde5' } }
+  { format: 1, scheme: 3, fingerprint: '6fe63522062bed8c' }
 ];
 
 var passed = 0, failed = 0;
@@ -90,14 +93,47 @@ function kind(v) { return v === null ? 'null' : Array.isArray(v) ? 'array' : typ
 function types(o) { return Object.keys(o).sort().map(function (k) { return k + ':' + kind(o[k]); }).join(','); }
 function sha(text) { return crypto.createHash('sha256').update(text).digest('hex').slice(0, 16); }
 
-/* The code without the wording of its messages: each quoted text with a
-   letter and white space in it becomes '~' (comments, regular expressions,
-   'use strict' and a text of only spaces and signs stay). A message can then
-   change without a raise of FORMAT; a quoted name or type ('__proto__',
-   'string', 'b') still counts. Scheme 3 takes the fingerprint of this.
-   `change`, for the checks below, gives another text for each message. */
+/* The code without the wording of its messages. A quoted text with a letter
+   and white space in it becomes '~' only where it is surely a message:
+   - inside the arguments of a call to one of SINKS (any depth: a + or a ?:
+     there builds the message);
+   - as the whole value of a return: return 'text'; or return ['text'];
+   Every other text counts, also a message elsewhere (var broken = '...' in
+   js/sync.js unseal, var at = '...' in js/sync-merge.js problems): a change
+   of wording there needs a raise, a change of data never passes. A text of
+   one word counts everywhere (stop('unusable', ...) gives a code that sync
+   decides on). Comments, regular expressions and template texts (`...`)
+   stay as they are. Scheme 3 takes the fingerprint of this. `change`, for
+   the checks below, gives another text for each message. */
+var SINKS = ['unusable', 'stop', 'wait', 'fault', 'sorry', 'bad', 'Error'];
+var SINK = new RegExp('(?:^|[^\\w$.])(?:' + SINKS.join('|') + ')\\s*$');
+function templateEnd(text, i) {   // i: the opening `; gives the index after the closing one
+  var j = i + 1, n = text.length;
+  while (j < n) {
+    var c = text[j];
+    if (c === '\\') { j += 2; continue; }
+    if (c === '`') return j + 1;
+    if (c === '$' && text[j + 1] === '{') {
+      var depth = 1;
+      j += 2;
+      while (j < n && depth) {
+        var d = text[j];
+        if (d === '`') { j = templateEnd(text, j); continue; }
+        if (d === '\'' || d === '"') {
+          j++;
+          while (j < n && text[j] !== d && text[j] !== '\n') j += text[j] === '\\' ? 2 : 1;
+        } else if (d === '{') depth++;
+        else if (d === '}') depth--;
+        j++;
+      }
+      continue;
+    }
+    j++;
+  }
+  return n;
+}
 function words(text, change) {
-  var out = '', i = 0, n = text.length, last = '';
+  var out = '', i = 0, n = text.length, last = '', open = [];   // S: a call to a sink, P: other (, B: {
   while (i < n) {
     var ch = text[i], two = text.substr(i, 2), end;
     if (two === '//' || two === '/*') {
@@ -105,7 +141,11 @@ function words(text, change) {
       if (end < 2) end = n;
       out += text.slice(i, end); i = end; continue;
     }
-    if (ch === '/' && (last === '' || '(,=:[!&|?{};+-*%<>~^'.indexOf(last) >= 0 || /\breturn\s*$/.test(out))) {
+    if (ch === '`') { end = templateEnd(text, i); out += text.slice(i, end); i = end; last = ch; continue; }
+    if (ch === '(') open.push(SINK.test(out.slice(-40)) ? 'S' : 'P');
+    else if (ch === '{') open.push('B');
+    else if (ch === ')' || ch === '}') open.pop();
+    if (ch === '/' && (last === '' || '(,=:[!&|?{};+-*%<>~^'.indexOf(last) >= 0 || /\breturn\s*$/.test(out.slice(-20)))) {
       var j = i + 1, inClass = false;   // a regular expression
       while (j < n && text[j] !== '\n') {
         if (text[j] === '\\') { j += 2; continue; }
@@ -119,7 +159,10 @@ function words(text, change) {
       var k = i + 1;
       while (k < n && text[k] !== ch && text[k] !== '\n') k += text[k] === '\\' ? 2 : 1;
       var quoted = text.slice(i, k + 1), inner = quoted.slice(1, -1);
-      out += /\s/.test(inner) && /[A-Za-z]/.test(inner) && inner !== 'use strict' ? (change ? change(quoted) : '\'~\'') : quoted;
+      var inSink = open.join('').replace(/^.*B/, '').indexOf('S') >= 0;   // no { since the call: not a function body
+      var message = inSink ||
+        (/(?:^|[^\w$.])return\s*\[?\s*$/.test(out.slice(-30)) && /^\s*\]?\s*;/.test(text.slice(k + 1, k + 20)));
+      out += message && /\s/.test(inner) && /[A-Za-z]/.test(inner) ? (change ? change(quoted) : '\'~\'') : quoted;
       i = k + 1; last = ch; continue;
     }
     out += ch;
@@ -217,7 +260,10 @@ function structure(mergeText, syncText, PGRE) {
 
 /* ——— The behaviour ——— */
 
-var SAMPLE = JSON.parse(JSON.stringify(require('./sync-format-sample.js')));
+/* This file reads sync-format-sample.js; a kept copy sync-format-schemeN.js
+   reads its own copy, sync-format-schemeN-sample.js. */
+var ME = path.basename(__filename, '.js');
+var SAMPLE = JSON.parse(JSON.stringify(require('./' + (ME === 'test-sync-format' ? 'sync-format' : ME) + '-sample.js')));
 /* The sample and its variants, always in the same order: each value of
    another type, each field taken out, a field added to each record. */
 function variants(sample) {
@@ -263,41 +309,20 @@ function fingerprint(mergeText, syncText, opts) {
   return { value: sha(parts.join('\n')), names: s.names, structure: sha(parts.slice(0, 2).join('\n')) };
 }
 
-/* Scheme 1 (format 1, 2026-12-02): fixed lists of lines and functions. Kept
-   while a line of it has the format in use: a line of a newer scheme with the
-   same format is only right while this one still gives its recorded value. */
-function scheme1(mergeText, syncText) {
-  function fn(text, name) {
-    var start = text.indexOf('\n  function ' + name + '(');
-    if (start === -1) throw new Error('no function ' + name);
-    return text.slice(start, text.indexOf('\n  }\n', start) + 4);
-  }
-  function line(text, start) {
-    var at = text.indexOf('\n  ' + start);
-    if (at === -1) throw new Error('no line ' + start);
-    return text.slice(at, text.indexOf('\n', at + 1));
-  }
-  var defaults = load(mergeText).store.defaults();
-  var merge = ['var DEVICE_KEYS', 'var MAX_DEPTH', 'var MAX_NODES', 'var CAP', 'var MAX_EXAM', 'function own(',
-    'function isObj(', 'function badKey('].map(function (s) { return line(mergeText, s); }).join('') +
-    ['scan', 'validate', 'problems'].map(function (n) { return fn(mergeText, n); }).join('');
-  return sha(bare(merge) + '\n' + bare(fn(syncText, 'checkEnvelope')) + '\n' +
-    types(defaults) + '|settings|' + types(defaults.settings || {}));
-}
-/* Scheme 2 (format 1, 2026-12-02): scheme 3 with the wording of messages. */
-function scheme2(mergeText, syncText) { return fingerprint(mergeText, syncText, { wording: true }).value; }
-var SCHEMES = { 1: scheme1, 2: scheme2 };
+/* The kept schemes: N: require('./sync-format-schemeN.js').value (see the
+   top of this file). Schemes 1 and 2 read the wording of messages and are not
+   kept: on the code of their last lines (js/ as at 4600f5e, the commit that
+   added line 2) they gave 663beaf7ac4be112 and 4144a7a8b71cd244, the values
+   of those lines, on the commit that added the line of scheme 3, so the
+   checks did not change with scheme 3; and scheme 3 reads all they read. */
+var SCHEMES = {};
 
 /* What is wrong with a history: each line adds one to the format (a raise),
    or one to the scheme with the same format (the same checks, taken another
    way); the last line is the format and scheme in use and has the value taken
-   now; each older scheme with a line of the format in use is still in
-   SCHEMES, and still gives the value recorded for it. `older` holds what the
-   kept schemes give on the code without wording. Schemes 1 and 2 read the
-   wording, so their own lines do not hold that value: for them the first
-   line of the format that notes it in withoutWording counts, and a later
-   line cannot note it anew. */
-var WORDING = { 1: 1, 2: 1 };
+   now; each older scheme from 3 on with a line of the format in use is kept
+   in SCHEMES (`older`: what each kept scheme gives now), and still gives the
+   value of its line. */
 function historyProblems(history, format, scheme, now, older) {
   var out = [];
   history.forEach(function (h, i) {
@@ -315,36 +340,29 @@ function historyProblems(history, format, scheme, now, older) {
       (format + 1) + ', scheme: ' + scheme + ", fingerprint: '" + now + "' } at the end of HISTORY. Raise SCHEME " +
       'instead only when no file in js/ changed and only the way this file takes the fingerprint did (see the top of this file)');
   }
-  var inUse = history.filter(function (h) { return h.format === format; }), missing = {};
-  inUse.forEach(function (h) {
+  history.forEach(function (h) {
     var sc = h.scheme || 1;
-    if (sc !== scheme && !(older && Object.prototype.hasOwnProperty.call(older, sc))) missing[sc] = 1;
-  });
-  Object.keys(missing).forEach(function (sc) {
-    out.push('scheme ' + sc + ' has a line with format ' + format + ', so its code must stay in SCHEMES');
-  });
-  Object.keys(older || {}).forEach(function (sc) {
-    var mine = inUse.filter(function (h) { return (h.scheme || 1) === +sc; }).slice(-1)[0];
-    if (!mine || +sc === scheme) return;
-    var noted = WORDING[sc] && inUse.filter(function (h) {
-      return h.withoutWording && typeof h.withoutWording[sc] === 'string';
-    })[0];
-    var want = noted ? noted.withoutWording[sc] : mine.fingerprint;
-    if (want !== older[sc]) {
-      out.push('scheme ' + sc + ' no longer gives ' + want + ' for format ' + format + ' (now ' + older[sc] +
-        '): the checks changed, so raise FORMAT');
+    if (h.format !== format || sc === scheme || sc === 1 || sc === 2) return;   // schemes 1 and 2: see SCHEMES
+    if (!older || !Object.prototype.hasOwnProperty.call(older, sc)) {
+      out.push('scheme ' + sc + ' has a line with format ' + format + ', so a copy of it must stay in SCHEMES');
+    } else if (older[sc] !== h.fingerprint) {
+      out.push('scheme ' + sc + ' no longer gives ' + h.fingerprint + ' for format ' + format + ' (now ' + older[sc] +
+        '): the checks changed, so raise FORMAT. Or its copy (tools/sync-format-scheme' + sc + '.js, or its sample ' +
+        'file) was changed: a kept copy is never edited; take it again from the commit that added the line of scheme ' + sc);
     }
   });
   return out;
 }
 
+module.exports = { value: function (mergeText, syncText) { return fingerprint(mergeText, syncText).value; } };
+if (require.main !== module) return;   // a kept copy: only its fingerprint
+
 var MERGE = read('js/sync-merge.js'), SYNC = read('js/sync.js');
 var PGRE = load(MERGE), FORMAT = PGRE.syncMerge.FORMAT;
 var now = fingerprint(MERGE, SYNC);
 if (process.argv.indexOf('--show') >= 0) console.log(now.names.join('\n'));
-var older = {};   // the kept schemes, on the code without wording
-Object.keys(SCHEMES).forEach(function (sc) { older[sc] = SCHEMES[sc](words(MERGE), words(SYNC)); });
-if (process.argv.indexOf('--values') >= 0) console.log(JSON.stringify({ fingerprint: now.value, withoutWording: older }));
+var older = {};
+Object.keys(SCHEMES).forEach(function (sc) { older[sc] = SCHEMES[sc](MERGE, SYNC); });
 
 console.log('\nThe format number');
 check('FORMAT is a whole number from 1', typeof FORMAT === 'number' && FORMAT >= 1 && Math.floor(FORMAT) === FORMAT, FORMAT);
@@ -360,26 +378,18 @@ rules('a change taken back: the same fingerprint under a later format', [
   { format: 1, fingerprint: 'a' }, { format: 2, fingerprint: 'b' }, { format: 3, fingerprint: 'a' }], 3, 1, 'a', {}, true);
 rules('the last line must have the value taken now', [
   { format: 1, fingerprint: 'a' }, { format: 2, fingerprint: 'b' }], 2, 1, 'a', {}, false);
-rules('a new scheme with the same format, while the older scheme still gives its value', [
-  { format: 1, fingerprint: 'a' }, { format: 1, scheme: 2, fingerprint: 'c' }], 1, 2, 'c', { 1: 'a' }, true);
-rules('a new scheme cannot hide a change that the older scheme sees', [
-  { format: 1, fingerprint: 'a' }, { format: 1, scheme: 2, fingerprint: 'c' }], 1, 2, 'c', { 1: 'x' }, false);
 rules('a line cannot raise the format and the scheme at once', [
   { format: 1, fingerprint: 'a' }, { format: 2, scheme: 2, fingerprint: 'c' }], 2, 2, 'c', {}, false);
 rules('a format cannot be left out', [
   { format: 1, fingerprint: 'a' }, { format: 3, fingerprint: 'c' }], 3, 1, 'c', {}, false);
-var THREE = [{ format: 1, fingerprint: 'a' }, { format: 1, scheme: 2, fingerprint: 'c' },
-  { format: 1, scheme: 3, fingerprint: 'd', withoutWording: { 1: 'a2', 2: 'c2' } }];
-rules('a new scheme cannot take an older scheme of the format in use out of SCHEMES', THREE, 1, 3, 'd', { 1: 'a2' }, false);
-rules('an older scheme can go once the format is raised', [
-  { format: 1, fingerprint: 'a' }, { format: 1, scheme: 2, fingerprint: 'c' }, { format: 2, scheme: 2, fingerprint: 'e' }],
-  2, 2, 'e', {}, true);
-rules('schemes 1 and 2 give what was noted for them without wording', THREE, 1, 3, 'd', { 1: 'a2', 2: 'c2' }, true);
-rules('a change that scheme 1 sees without wording', THREE, 1, 3, 'd', { 1: 'x', 2: 'c2' }, false);
-rules('a later line cannot note a value without wording anew', THREE.concat([
-  { format: 1, scheme: 4, fingerprint: 'f', withoutWording: { 1: 'a3', 2: 'c3' } }]), 1, 4, 'f', { 1: 'a3', 2: 'c3', 3: 'd' }, false);
-rules('a note cannot replace the line of scheme 3', THREE.concat([
-  { format: 1, scheme: 4, fingerprint: 'f', withoutWording: { 3: 'x' } }]), 1, 4, 'f', { 1: 'a2', 2: 'c2', 3: 'x' }, false);
+var FOUR = [{ format: 1, fingerprint: 'a' }, { format: 1, scheme: 2, fingerprint: 'b' },
+  { format: 1, scheme: 3, fingerprint: 'c' }, { format: 1, scheme: 4, fingerprint: 'd' }];
+rules('schemes 1 and 2 need no copy', FOUR.slice(0, 3), 1, 3, 'c', {}, true);
+rules('a new scheme, while the kept copy of the one before still gives its value', FOUR, 1, 4, 'd', { 3: 'c' }, true);
+rules('a new scheme cannot hide a change that the kept copy sees', FOUR, 1, 4, 'd', { 3: 'x' }, false);
+rules('a new scheme cannot leave the one before out of SCHEMES', FOUR, 1, 4, 'd', {}, false);
+rules('nor an older one of the format in use', FOUR.concat([{ format: 1, scheme: 5, fingerprint: 'e' }]), 1, 5, 'e', { 4: 'd' }, false);
+rules('a kept copy can go once the format is raised', FOUR.concat([{ format: 2, scheme: 4, fingerprint: 'e' }]), 2, 4, 'e', {}, true);
 
 console.log('\nThe fingerprint sees what it must, and only that');
 var quick = fingerprint(MERGE, SYNC, { quick: true }).structure;
@@ -419,16 +429,29 @@ same('the way out does not count', MERGE, swap(SYNC, '  function rescue() {', ' 
 function reword(quoted) { return quoted[0] + 'In other words, ' + quoted.slice(1); }
 var reworded = [words(MERGE, reword), words(SYNC, reword)];
 same('the wording of the messages does not count', reworded[0], reworded[1]);
-check('... and scheme 2, which reads the wording, sees that change', scheme2(reworded[0], reworded[1]) !== scheme2(MERGE, SYNC));
-check('... and the kept schemes do not see it on the code without wording', Object.keys(SCHEMES).every(function (sc) {
-  return SCHEMES[sc](words(reworded[0]), words(reworded[1])) === older[sc];
-}));
+check('... though it changes the code: messages in ' + SINKS.join(', ') + ' and returns',
+  reworded[0] !== MERGE && reworded[1] !== SYNC &&
+  fingerprint(reworded[0], reworded[1], { quick: true, wording: true }).structure !==
+  fingerprint(MERGE, SYNC, { quick: true, wording: true }).structure);
 differs('a quoted name still counts', MERGE, swap(SYNC, "k === '__proto__'", "k === '__proto_x'"));
-var sample = "'use strict'; var a = x + ' ' + 'b'; throw y('Too big: ' + n); // it's 'a note'\n" +
-  "var r = /'[^']* x/g; /* 'not code' */ return \"two words\";";
-check('words(): only quoted text with a letter and white space changes', words(sample) ===
-  "'use strict'; var a = x + ' ' + 'b'; throw y('~' + n); // it's 'a note'\n" +
-  "var r = /'[^']* x/g; /* 'not code' */ return '~';", words(sample));
+var counted = [
+  "if (env.app !== 'Life Studio') x();", "var KEY = 'life studio key';", "o['a b'] = 1;", "var o = { 'a b': 1 };",
+  "if (s.indexOf('a b') >= 0) x();", "switch (s) { case 'a b': x(); }", "var p = new RegExp('a b');",
+  "throw unusable('one');", "throw stop('code', `a b ${'c d'}`);", "x.stop('a b');",
+  "wait('x', function () { return y === 'a b'; });", "return 'a b' + x;", "e.message = 'a b';"];
+check('words(): a text with a space counts outside a message position', counted.filter(function (c) {
+  return words(c) !== c;
+}).length === 0, counted.filter(function (c) { return words(c) !== c; }));
+var blanked = [
+  ["throw unusable('Too big: ' + n, true);", "throw unusable('~' + n, true);"],
+  ["return stop('code', a ? 'b c' : 'd e');", "return stop('code', a ? '~' : '~');"],
+  ["if (x) bad(k + ', field ' + f);", "if (x) bad(k + '~' + f);"],
+  ["throw new Error(\"two words\");", "throw new Error('~');"],
+  ["return 'nested too deep';", "return '~';"], ["return ['not a study state'];", "return ['~'];"],
+  ["// it's 'a note'\nvar r = /'[^']* x/g; /* 'not code' */ bad('a b');", "// it's 'a note'\nvar r = /'[^']* x/g; /* 'not code' */ bad('~');"]];
+check('words(): a text with a letter and a space becomes ~ in a message position', blanked.every(function (b) {
+  return words(b[0]) === b[1];
+}), blanked.filter(function (b) { return words(b[0]) !== b[1]; }).map(function (b) { return words(b[0]); }));
 check('the behaviour is the same on the code without wording',
   behaviour(load(words(MERGE)).syncMerge.validate) === behaviour(PGRE.syncMerge.validate));
 var bits = behaviour(PGRE.syncMerge.validate);
