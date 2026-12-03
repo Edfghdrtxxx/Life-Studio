@@ -14,10 +14,12 @@
      Comments, white space outside quoted texts, and the wording of messages
      in error calls (see words()) do not count.
      Run with --show to list them. The test also fails on code that this
-     reading would miss: a statement outside a declaration that uses a name
-     it reads, a comment line two spaces in inside a function, a const, let
-     or class two spaces in, an export it reads that is not plain data, and
-     a call in js/sync-merge.js that words() takes the wording out of.
+     reading would miss: code outside what it reads that writes to a name it
+     reads, a comment line two spaces in inside a function, a var without its
+     ;, a declaration after another on one line, a name declared twice, a
+     const, let, class or async two spaces in, an export it reads that is not
+     plain data, and a text that words() takes out in what it reads of
+     js/sync-merge.js.
    - the type of each part of PGRE.store.defaults() and of each setting there,
      which problems() compares a state with;
    - the behaviour: validate on tools/sync-format-sample.js (made-up data)
@@ -493,8 +495,12 @@ var END = "\nfault('a b');";
 check('words() pairs up the brackets of both files (else it takes nothing out)', [MERGE, SYNC].every(function (t) {
   return /\nfault\('~'\);$/.test(words(t + END));
 }));
-check('js/sync-merge.js has no text that words() takes out (validate returns the texts of this file, and code ' +
-  'can compare them: give such a call another name than ' + SINKS.join(', ') + ')', words(MERGE) === MERGE);
+var rawMerge = chunks(MERGE).list, withWords = now.files['js/sync-merge.js'][1].filter(function (c) {
+  return rawMerge[c.i].code !== c.code;
+}).map(function (c) { return declared(c.code).join(', '); });
+check('the declarations of js/sync-merge.js that the guard reads have no text that words() takes out (validate ' +
+  'returns texts from them, and code can compare them: write such a text as one word, or in a call not named ' +
+  SINKS.join(', ') + ')', !withWords.length, withWords);
 same('the wording of the messages does not count', reworded[0], reworded[1]);
 check('... though it changes the code: messages in ' + SINKS.join(', '), reworded[1] !== SYNC &&
   fingerprint(reworded[0], reworded[1], { quick: true, wording: true }).structure !==
@@ -542,11 +548,12 @@ check('a regular expression that the guard reads through M counts', withRe[0] !=
 
 console.log('\nEach statement is read whole');
 /* chunks() takes each statement of a file to the next line, two spaces in,
-   that starts a declaration or a comment. Code that breaks this can escape
-   the guard: a comment line two spaces in, inside a function, cuts the
-   function in two; a statement outside any declaration (Q_FIELDS.push(...);)
-   joins the piece before it, which the guard may not read. These checks fail
-   on such code, so the guard does not pass it unseen. They do not change the
+   that starts a declaration or a comment, and declared() names what it
+   declares. Code that breaks this can escape the guard: a comment line two
+   spaces in, inside a function, cuts the function in two; a statement
+   outside any declaration (Q_FIELDS.push(...);) joins a piece the guard may
+   not read; a var without its ; declares no name. These checks fail on such
+   code, so the guard does not pass it unseen. They do not change the
    fingerprint. */
 function depths(code, stop) {   // walks the brackets; stop(char, depth, at) ends the walk with true
   var depth = 0, ended = false;
@@ -571,22 +578,69 @@ function afterFirst(code) {
   });
   return code.slice(end).trim();
 }
-/* unpaired: the declarations that the guard reads whose brackets do not
-   pair up; outside: code outside a declaration that uses a name the guard
-   reads. */
+/* Whether code writes to a name: assigns to it or to a part of it, adds or
+   takes one, calls a method that changes it, or deletes from it. Quoted texts
+   are blanked first. */
+var WRITE_OP = '\\s*(?:[-+*/%&|^]|<<|>>>?|\\*\\*|&&|\\|\\||\\?\\?)?=(?![=>])';
+var PART = '(?:\\s*\\.\\s*[\\w$]+|\\s*\\[[^\\]]*\\])';
+var CHANGES = 'push|pop|shift|unshift|splice|sort|reverse|fill|copyWithin|set|add|delete|clear';
+function writes(code, name) {
+  var n = name.replace(/\$/g, '\\$'), pre = '(?<![\\w$.])', end = '(?![\\w$])';
+  return new RegExp(pre + n + PART + '*' + WRITE_OP + '|(?:\\+\\+|--)\\s*' + n + end + '|' +
+    pre + n + PART + '*\\s*(?:\\+\\+|--)|' + pre + n + PART + '*\\s*\\.\\s*(?:' + CHANGES + ')\\s*\\(|' +
+    '\\bdelete\\s+' + n + end + '|\\bObject\\s*\\.\\s*(?:assign|defineProperty|defineProperties|setPrototypeOf)' +
+    '\\s*\\(\\s*' + n + end).test(lex(code).map(function (p) { return p.kind === 'quote' ? '""' : p.text; }).join(''));
+}
+/* The names a piece declares inside itself (var, a function name, a
+   parameter, catch): a write to one of them is a write to its own name. */
+function ownNames(code) {
+  var out = {}, re = /(?:^|[^\w$.])var\s/g;
+  while (re.exec(code)) declared('var ' + code.slice(re.lastIndex)).forEach(function (n) { out[n] = 1; });
+  code.replace(/\bfunction\s*([\w$]*)\s*\(([^)]*)\)|\bcatch\s*\(\s*([\w$]+)/g, function (all, f, params, c) {
+    [f, c].concat((params || '').split(',')).forEach(function (n) { n = (n || '').trim(); if (n) out[n] = 1; });
+  });
+  return out;
+}
+/* A declaration (or another form) that starts after the first statement of
+   a piece, outside its brackets. */
+function laterDeclaration(rest) {
+  var depth = 0, before = '';
+  return lex(rest).some(function (p) {
+    var c = p.text, hit = false;
+    if (p.kind === 'code') {
+      if ('([{'.indexOf(c) >= 0) depth++; else if (')]}'.indexOf(c) >= 0) depth--;
+      hit = depth === 0 && !/[\w$.]/.test(before) && /^(?:var|function|const|let|class|async)\b/.test(rest.slice(p.at));
+    }
+    before = p.seen.slice(-1);
+    return hit;
+  });
+}
+/* What keeps the guard from reading a file whole:
+   - unpaired: a declaration it reads whose brackets do not pair up;
+   - writes: code outside the declarations it reads (the exports too) that
+     writes to a name it reads;
+   - empty: a var or function statement that declares no name;
+   - later: a declaration after the first statement of a piece;
+   - twice: a name that two statements declare. */
 function notWhole(files) {
-  var out = { unpaired: [], outside: [] };
+  var out = { unpaired: [], writes: [], empty: [], later: [], twice: [] };
   Object.keys(files).forEach(function (file) {
-    var readNames = {};
+    var readNames = {}, isRead = {}, seen = {};
     files[file][1].forEach(function (c) {
+      isRead[c.i] = 1;
       declared(c.code).forEach(function (n) { readNames[n] = 1; });
       if (depths(c.code) !== 0) out.unpaired.push(file + ' ' + declared(c.code).join(', '));
     });
     files[file][0].list.forEach(function (c) {
-      if (/^return\b/.test(c.code)) return;   // the exports of the module: taken from the page
-      var rest = declared(c.code).length ? afterFirst(c.code) : c.code;
-      var hit = used(rest).filter(function (n) { return readNames[n]; });
-      if (hit.length) out.outside.push(file + ': ' + rest.split('\n')[0].slice(0, 70) + ' (uses ' + hit.join(', ') + ')');
+      var names = declared(c.code), where = file + ': ' + c.code.split('\n')[0].slice(0, 60);
+      if (/^(?:var|function)\b/.test(c.code) && !names.length) out.empty.push(where);
+      if (names.length && laterDeclaration(afterFirst(c.code))) out.later.push(where);
+      names.forEach(function (n) { if (seen[n]) out.twice.push(file + ' ' + n); seen[n] = 1; });
+      if (isRead[c.i]) return;
+      var own = ownNames(c.code), hit = Object.keys(readNames).filter(function (n) {
+        return !own[n] && writes(c.code, n);
+      });
+      if (hit.length) out.writes.push(where + ' (writes ' + hit.join(', ') + ')');
     });
   });
   return out;
@@ -594,21 +648,45 @@ function notWhole(files) {
 var whole = notWhole(now.files);
 check('the brackets of each declaration that the guard reads pair up (a comment line two spaces in cuts a ' +
   'function: indent it as the code around it)', !whole.unpaired.length, whole.unpaired);
-check('no statement outside a declaration uses a name that the guard reads (the guard cannot see it: put it ' +
-  'inside the declaration it changes)', !whole.outside.length, whole.outside);
-[['a statement outside a declaration', swap(MERGE, '  function keepDeviceSettings(', "  Q_FIELDS.push('seen');\n  function keepDeviceSettings(")],
-  ['a comment line two spaces in, inside problems()', swap(MERGE, '    var t = st.today;', '  // the day\n    var t = st.today;')]
-].forEach(function (p) {
-  if (p[1] === null) return check(p[0] + ' fails', false, 'its text is not in the file any more: update this check');
-  var r = notWhole(fingerprint(p[1], SYNC, { quick: true }).files);
-  check('... and ' + p[0] + ' fails them', r.unpaired.length + r.outside.length > 0, r);
+check('no code outside the declarations that the guard reads writes to a name it reads (the guard cannot see ' +
+  'it: put it inside the declaration it changes)', !whole.writes.length, whole.writes);
+check('each var and function statement declares a name, as declared() reads it (a var needs its ;)',
+  !whole.empty.length, whole.empty);
+check('no declaration starts after the first statement of a piece (start it on its own line, two spaces in)',
+  !whole.later.length, whole.later);
+check('no name is declared twice', !whole.twice.length, whole.twice);
+var probes = [
+  ['a statement outside a declaration', MERGE.replace('  function keepDeviceSettings(', "  Q_FIELDS.push('seen');\n  function keepDeviceSettings(")],
+  ['a comment line two spaces in, inside problems()', MERGE.replace('    var t = st.today;', '  // the day\n    var t = st.today;')],
+  ['a write inside the exports', MERGE.replace('    isObj: isObj,', '    isObj: (MAX_DEPTH = 600, isObj),')],
+  ['a write in a function the guard does not read', MERGE.replace('  function keepDeviceSettings(', '  function widen() { MAX_DEPTH = 600; }\n  function keepDeviceSettings(')],
+  ['a var without its ;', MERGE.replace(/var MAX_DEPTH = (\d+);/, 'var MAX_DEPTH = $1')],
+  ['a declaration after another on one line', MERGE.replace('  function keepDeviceSettings(', '  var zz = 1; function extraBad(v) { return v; }\n  function keepDeviceSettings(')],
+  ['a name declared twice', MERGE.replace('  function keepDeviceSettings(', '  var MAX_DEPTH;\n  function keepDeviceSettings(')]];
+probes.forEach(function (p) {
+  if (p[1] === MERGE) return check(p[0] + ' fails', false, 'its text is not in the file any more: update this check');
+  var r = notWhole(fingerprint(p[1], SYNC, { quick: true }).files), n = 0;
+  Object.keys(r).forEach(function (k) { n += r[k].length; });
+  check('... and ' + p[0] + ' fails them', n > 0, r);
+});
+var harmless = [
+  ['a local name like a read one', MERGE.replace('  function keepDeviceSettings(', '  function local(text) { var own = 1; own++; text = text + own; return text; }\n  function keepDeviceSettings(')],
+  ['a table that a read list fills', MERGE.replace('  function keepDeviceSettings(', '  var IS_DEVICE = {};\n  function keepDeviceSettings(')
+    .replace('  function keepDeviceSettings(', '  DEVICE_KEYS.forEach(function (k) { IS_DEVICE[k] = 1; });\n  function keepDeviceSettings(')]];
+var base = 0;
+Object.keys(whole).forEach(function (k) { base += whole[k].length; });
+harmless.forEach(function (p) {
+  if (p[1] === MERGE) return check(p[0] + ' passes', false, 'its text is not in the file any more: update this check');
+  var r = notWhole(fingerprint(p[1], SYNC, { quick: true }).files), n = 0;
+  Object.keys(r).forEach(function (k) { n += r[k].length; });
+  check('... while ' + p[0] + ' adds nothing to them', n === base, r);
 });
 /* chunks() and declared() read only var and function declarations, two
    spaces in, as these files write them. */
 var otherForm = [];
 [['js/sync.js', SYNC], ['js/sync-merge.js', MERGE]].forEach(function (f) {
   f[1].split('\n').forEach(function (l, i) {
-    if (/^  (?:const|let|class)\b|^  function(?! )|^\t+(?:var|function|const|let|class)\b/.test(l)) {
+    if (/^  (?:const|let|class|async)\b|^  function(?! )|^\t+(?:var|function|const|let|class|async)\b/.test(l)) {
       otherForm.push(f[0] + ':' + (i + 1) + ' ' + l.trim().slice(0, 60));
     }
   });
