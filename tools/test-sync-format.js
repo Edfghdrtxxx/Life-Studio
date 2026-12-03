@@ -13,7 +13,13 @@
      ...). A name counts as reached when the code uses it, not after a dot.
      Comments, white space outside quoted texts, and the wording of messages
      in error calls (see words()) do not count.
-     Run with --show to list them.
+     Run with --show to list them. The test also fails on code that this
+     reading would miss: code outside what it reads that writes to a name it
+     reads, a comment line two spaces in inside a function, a var without its
+     ;, a declaration after another on one line, a name declared twice, a
+     const, let, class or async two spaces in, an export it reads that is not
+     plain data, and a text that words() takes out in what it reads of
+     js/sync-merge.js.
    - the type of each part of PGRE.store.defaults() and of each setting there,
      which problems() compares a state with;
    - the behaviour: validate on tools/sync-format-sample.js (made-up data)
@@ -294,11 +300,12 @@ function structure(mergeText, syncText, PGRE, w) {
     names.push('export ' + name);
     roots = roots.concat(used(src));
   });
-  reach(Mx, roots).forEach(function (c) {
+  var inMerge = reach(Mx, roots);
+  inMerge.forEach(function (c) {
     out.push(bare(c.code));
     names.push('js/sync-merge.js ' + declared(c.code).join(', '));
   });
-  return { text: out.join('\n'), names: names };
+  return { text: out.join('\n'), names: names, files: { 'js/sync.js': [S, inSync], 'js/sync-merge.js': [Mx, inMerge] } };
 }
 
 /* ——— The behaviour ——— */
@@ -353,7 +360,7 @@ function fingerprint(mergeText, syncText, opts) {
   var s = structure(w(mergeText), w(syncText), PGRE, w);
   var parts = [s.text, types(defaults) + '|settings|' + types(defaults.settings || {})];
   if (!o.quick) parts.push(behaviour(PGRE.syncMerge.validate));
-  return { value: sha(parts.join('\n')), names: s.names, structure: sha(parts.slice(0, 2).join('\n')) };
+  return { value: sha(parts.join('\n')), names: s.names, files: s.files, structure: sha(parts.slice(0, 2).join('\n')) };
 }
 
 /* What is wrong with a history: each line adds one to the format (a raise),
@@ -484,11 +491,17 @@ same('the merge itself does not count', swap(MERGE, '  function merge(', '  func
 same('the way out does not count', MERGE, swap(SYNC, '  function rescue() {', '  function rescue2() { return 1; }\n  function rescue() {'));
 function reword(quoted) { return quoted[0] + 'In other words, ' + quoted.slice(1); }
 var reworded = [words(MERGE, reword), words(SYNC, reword)];
-same('the wording of the messages does not count', reworded[0], reworded[1]);
 var END = "\nfault('a b');";
 check('words() pairs up the brackets of both files (else it takes nothing out)', [MERGE, SYNC].every(function (t) {
   return /\nfault\('~'\);$/.test(words(t + END));
 }));
+var rawMerge = chunks(MERGE).list, withWords = now.files['js/sync-merge.js'][1].filter(function (c) {
+  return rawMerge[c.i].code !== c.code;
+}).map(function (c) { return declared(c.code).join(', '); });
+check('the declarations of js/sync-merge.js that the guard reads have no text that words() takes out (validate ' +
+  'returns texts from them, and code can compare them: write such a text as one word, or in a call not named ' +
+  SINKS.join(', ') + ')', !withWords.length, withWords);
+same('the wording of the messages does not count', reworded[0], reworded[1]);
 check('... though it changes the code: messages in ' + SINKS.join(', '), reworded[1] !== SYNC &&
   fingerprint(reworded[0], reworded[1], { quick: true, wording: true }).structure !==
   fingerprint(MERGE, SYNC, { quick: true, wording: true }).structure);
@@ -518,8 +531,6 @@ check('bare(): white space inside a quoted text counts', bare("x('a b');") !== b
 check('words(): a text with a letter and a space becomes ~ in a message position', blanked.every(function (b) {
   return words(b[0]) === b[1];
 }), blanked.filter(function (b) { return words(b[0]) !== b[1]; }).map(function (b) { return words(b[0]); }));
-check('the behaviour is the same on the code without wording',
-  behaviour(load(words(MERGE)).syncMerge.validate) === behaviour(PGRE.syncMerge.validate));
 var bits = behaviour(PGRE.syncMerge.validate);
 check('the behaviour: the sample passes, and so do some variants and not others',
   bits[0] === '1' && bits.indexOf('0') > 0 && bits.indexOf('1', 1) > 0, [bits.length, bits.slice(0, 40)]);
@@ -528,6 +539,178 @@ check('the behaviour sees a check that refuses more', behaviour(function (st) {
 }) !== bits);
 var looser = swap(MERGE, "var T_FIELDS = ['attempted', 'correct', 'xp'];", "var T_FIELDS = ['attempted', 'correct'];");
 check('the behaviour sees T_FIELDS drop xp', looser !== null && behaviour(load(looser).syncMerge.validate) !== bits);
+same('a space before ( in a declaration does not count', swap(MERGE, 'function badKey(k)', 'function badKey (k)'), SYNC);
+var withRe = [swap(MERGE, '    FORMAT: FORMAT,', '    FORMAT: FORMAT,\n    DEVICE_ID: /^[a-z]{1,40}$/,'),
+  swap(SYNC, "typeof env.lastOps[k] !== 'string'", "typeof env.lastOps[k] !== 'string' || !M.DEVICE_ID.test(k)")];
+check('a regular expression that the guard reads through M counts', withRe[0] !== null && withRe[1] !== null &&
+  fingerprint(withRe[0], withRe[1], { quick: true }).structure !==
+  fingerprint(withRe[0].replace('{1,40}', '{1,16}'), withRe[1], { quick: true }).structure);
+
+console.log('\nEach statement is read whole');
+/* chunks() takes each statement of a file to the next line, two spaces in,
+   that starts a declaration or a comment, and declared() names what it
+   declares. Code that breaks this can escape the guard: a comment line two
+   spaces in, inside a function, cuts the function in two; a statement
+   outside any declaration (Q_FIELDS.push(...);) joins a piece the guard may
+   not read; a var without its ; declares no name. These checks fail on such
+   code, so the guard does not pass it unseen. They do not change the
+   fingerprint. */
+function depths(code, stop) {   // walks the brackets; stop(char, depth, at) ends the walk with true
+  var depth = 0, ended = false;
+  lex(code).some(function (p) {
+    if (p.kind !== 'code') return false;
+    var c = p.text;
+    if ('([{'.indexOf(c) >= 0) depth++;
+    else if (')]}'.indexOf(c) >= 0) depth--;
+    if (depth < 0) return (depth = NaN), true;
+    return (ended = !!(stop && stop(c, depth, p.at))), ended;
+  });
+  return ended ? 0 : depth;   // 0: paired up (or stopped); NaN or more: not
+}
+/* The code after the first statement of a declaration: after its ; or, for
+   a function, after the } that closes it. */
+function afterFirst(code) {
+  var fn = /^function\b/.test(code), opened = false, end = code.length;
+  depths(code, function (c, d, at) {
+    if (c === '{') opened = true;
+    if (d === 0 && (fn ? c === '}' && opened : c === ';')) { end = at + 1; return true; }
+    return false;
+  });
+  return code.slice(end).trim();
+}
+/* Whether code writes to a name: assigns to it or to a part of it, adds or
+   takes one, calls a method that changes it, or deletes from it. Quoted texts
+   are blanked first. */
+var WRITE_OP = '\\s*(?:[-+*/%&|^]|<<|>>>?|\\*\\*|&&|\\|\\||\\?\\?)?=(?![=>])';
+var PART = '(?:\\s*\\.\\s*[\\w$]+|\\s*\\[[^\\]]*\\])';
+var CHANGES = 'push|pop|shift|unshift|splice|sort|reverse|fill|copyWithin|set|add|delete|clear';
+function writes(code, name) {
+  var n = name.replace(/\$/g, '\\$'), pre = '(?<![\\w$.])', end = '(?![\\w$])';
+  return new RegExp(pre + n + PART + '*' + WRITE_OP + '|(?:\\+\\+|--)\\s*' + n + end + '|' +
+    pre + n + PART + '*\\s*(?:\\+\\+|--)|' + pre + n + PART + '*\\s*\\.\\s*(?:' + CHANGES + ')\\s*\\(|' +
+    '\\bdelete\\s+' + n + end + '|\\bObject\\s*\\.\\s*(?:assign|defineProperty|defineProperties|setPrototypeOf)' +
+    '\\s*\\(\\s*' + n + end).test(lex(code).map(function (p) { return p.kind === 'quote' ? '""' : p.text; }).join(''));
+}
+/* The names a piece declares inside itself (var, a function name, a
+   parameter, catch): a write to one of them is a write to its own name. */
+function ownNames(code) {
+  var out = {}, re = /(?:^|[^\w$.])var\s/g;
+  while (re.exec(code)) declared('var ' + code.slice(re.lastIndex)).forEach(function (n) { out[n] = 1; });
+  code.replace(/\bfunction\s*([\w$]*)\s*\(([^)]*)\)|\bcatch\s*\(\s*([\w$]+)/g, function (all, f, params, c) {
+    [f, c].concat((params || '').split(',')).forEach(function (n) { n = (n || '').trim(); if (n) out[n] = 1; });
+  });
+  return out;
+}
+/* A declaration (or another form) that starts after the first statement of
+   a piece, outside its brackets. */
+function laterDeclaration(rest) {
+  var depth = 0, before = '';
+  return lex(rest).some(function (p) {
+    var c = p.text, hit = false;
+    if (p.kind === 'code') {
+      if ('([{'.indexOf(c) >= 0) depth++; else if (')]}'.indexOf(c) >= 0) depth--;
+      hit = depth === 0 && !/[\w$.]/.test(before) && /^(?:var|function|const|let|class|async)\b/.test(rest.slice(p.at));
+    }
+    before = p.seen.slice(-1);
+    return hit;
+  });
+}
+/* What keeps the guard from reading a file whole:
+   - unpaired: a declaration it reads whose brackets do not pair up;
+   - writes: code outside the declarations it reads (the exports too) that
+     writes to a name it reads;
+   - empty: a var or function statement that declares no name;
+   - later: a declaration after the first statement of a piece;
+   - twice: a name that two statements declare. */
+function notWhole(files) {
+  var out = { unpaired: [], writes: [], empty: [], later: [], twice: [] };
+  Object.keys(files).forEach(function (file) {
+    var readNames = {}, isRead = {}, seen = {};
+    files[file][1].forEach(function (c) {
+      isRead[c.i] = 1;
+      declared(c.code).forEach(function (n) { readNames[n] = 1; });
+      if (depths(c.code) !== 0) out.unpaired.push(file + ' ' + declared(c.code).join(', '));
+    });
+    files[file][0].list.forEach(function (c) {
+      var names = declared(c.code), where = file + ': ' + c.code.split('\n')[0].slice(0, 60);
+      if (/^(?:var|function)\b/.test(c.code) && !names.length) out.empty.push(where);
+      if (names.length && laterDeclaration(afterFirst(c.code))) out.later.push(where);
+      names.forEach(function (n) { if (seen[n]) out.twice.push(file + ' ' + n); seen[n] = 1; });
+      if (isRead[c.i]) return;
+      var own = ownNames(c.code), hit = Object.keys(readNames).filter(function (n) {
+        return !own[n] && writes(c.code, n);
+      });
+      if (hit.length) out.writes.push(where + ' (writes ' + hit.join(', ') + ')');
+    });
+  });
+  return out;
+}
+var whole = notWhole(now.files);
+check('the brackets of each declaration that the guard reads pair up (a comment line two spaces in cuts a ' +
+  'function: indent it as the code around it)', !whole.unpaired.length, whole.unpaired);
+check('no code outside the declarations that the guard reads writes to a name it reads (the guard cannot see ' +
+  'it: put it inside the declaration it changes)', !whole.writes.length, whole.writes);
+check('each var and function statement declares a name, as declared() reads it (a var needs its ;)',
+  !whole.empty.length, whole.empty);
+check('no declaration starts after the first statement of a piece (start it on its own line, two spaces in)',
+  !whole.later.length, whole.later);
+check('no name is declared twice', !whole.twice.length, whole.twice);
+var probes = [
+  ['a statement outside a declaration', MERGE.replace('  function keepDeviceSettings(', "  Q_FIELDS.push('seen');\n  function keepDeviceSettings(")],
+  ['a comment line two spaces in, inside problems()', MERGE.replace('    var t = st.today;', '  // the day\n    var t = st.today;')],
+  ['a write inside the exports', MERGE.replace('    isObj: isObj,', '    isObj: (MAX_DEPTH = 600, isObj),')],
+  ['a write in a function the guard does not read', MERGE.replace('  function keepDeviceSettings(', '  function widen() { MAX_DEPTH = 600; }\n  function keepDeviceSettings(')],
+  ['a var without its ;', MERGE.replace(/var MAX_DEPTH = (\d+);/, 'var MAX_DEPTH = $1')],
+  ['a declaration after another on one line', MERGE.replace('  function keepDeviceSettings(', '  var zz = 1; function extraBad(v) { return v; }\n  function keepDeviceSettings(')],
+  ['a name declared twice', MERGE.replace('  function keepDeviceSettings(', '  var MAX_DEPTH;\n  function keepDeviceSettings(')]];
+probes.forEach(function (p) {
+  if (p[1] === MERGE) return check(p[0] + ' fails', false, 'its text is not in the file any more: update this check');
+  var r = notWhole(fingerprint(p[1], SYNC, { quick: true }).files), n = 0;
+  Object.keys(r).forEach(function (k) { n += r[k].length; });
+  check('... and ' + p[0] + ' fails them', n > 0, r);
+});
+var harmless = [
+  ['a local name like a read one', MERGE.replace('  function keepDeviceSettings(', '  function local(text) { var own = 1; own++; text = text + own; return text; }\n  function keepDeviceSettings(')],
+  ['a table that a read list fills', MERGE.replace('  function keepDeviceSettings(', '  var IS_DEVICE = {};\n  function keepDeviceSettings(')
+    .replace('  function keepDeviceSettings(', '  DEVICE_KEYS.forEach(function (k) { IS_DEVICE[k] = 1; });\n  function keepDeviceSettings(')]];
+var base = 0;
+Object.keys(whole).forEach(function (k) { base += whole[k].length; });
+harmless.forEach(function (p) {
+  if (p[1] === MERGE) return check(p[0] + ' passes', false, 'its text is not in the file any more: update this check');
+  var r = notWhole(fingerprint(p[1], SYNC, { quick: true }).files), n = 0;
+  Object.keys(r).forEach(function (k) { n += r[k].length; });
+  check('... while ' + p[0] + ' adds nothing to them', n === base, r);
+});
+/* chunks() and declared() read only var and function declarations, two
+   spaces in, as these files write them. */
+var otherForm = [];
+[['js/sync.js', SYNC], ['js/sync-merge.js', MERGE]].forEach(function (f) {
+  f[1].split('\n').forEach(function (l, i) {
+    if (/^  (?:const|let|class|async)\b|^  function(?! )|^\t+(?:var|function|const|let|class|async)\b/.test(l)) {
+      otherForm.push(f[0] + ':' + (i + 1) + ' ' + l.trim().slice(0, 60));
+    }
+  });
+});
+check('each declaration two spaces in is var or function with a space (const, let, class and tabs are not read)',
+  !otherForm.length, otherForm);
+/* An export that the guard reads through M is a function, or plain data
+   (objects, arrays, texts, finite numbers, true, false, null, regular
+   expressions): another value (a Set, a Map, Infinity, a function inside an
+   object) does not show in the fingerprint as it is. */
+function plain(v) {
+  if (v === null || typeof v === 'string' || typeof v === 'boolean') return true;
+  if (typeof v === 'number') return isFinite(v);
+  if (typeof v !== 'object') return false;
+  if (Object.prototype.toString.call(v) === '[object RegExp]') return true;
+  var proto = Object.getPrototypeOf(v);
+  if (!Array.isArray(v) && proto !== null && Object.getPrototypeOf(proto) !== null) return false;
+  return Object.keys(v).every(function (k) { return plain(v[k]); });
+}
+var notPlain = now.names.filter(function (n) { return /^export /.test(n); }).map(function (n) { return n.slice(7); })
+  .filter(function (n) { var v = PGRE.syncMerge[n]; return typeof v !== 'function' && !plain(v); });
+check('each export that the guard reads is a function or plain data', !notPlain.length, notPlain);
+check('... and a Set, Infinity or a function inside an object is not plain data', !plain(new Set()) &&
+  !plain(Infinity) && !plain({ f: function () {} }) && plain({ a: [1, 'x', null, true, /x/] }));
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failed) process.exitCode = 1;
