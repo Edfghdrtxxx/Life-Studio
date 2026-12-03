@@ -12,7 +12,7 @@
      (validate, problems with its SPEC table, Q_FIELDS, T_FIELDS, M_FIELDS,
      ...). A name counts as reached when the code uses it, not after a dot.
      Comments, white space outside quoted texts, and the wording of messages
-     in error calls and of texts returned whole (see words()) do not count.
+     in error calls (see words()) do not count.
      Run with --show to list them.
    - the type of each part of PGRE.store.defaults() and of each setting there,
      which problems() compares a state with;
@@ -59,7 +59,7 @@ var SCHEME = 3;
 var HISTORY = [
   { format: 1, fingerprint: '663beaf7ac4be112' },   // scheme 1
   { format: 1, scheme: 2, fingerprint: '4144a7a8b71cd244' },
-  { format: 1, scheme: 3, fingerprint: '6eb6b50dbf00fa37' }
+  { format: 1, scheme: 3, fingerprint: '223b8223685cda28' }
 ];
 
 var passed = 0, failed = 0;
@@ -144,13 +144,12 @@ function lex(text) {
 
 /* The code without the wording of its messages. A quoted text with a letter
    and white space in it becomes '~' only where it is surely a message:
-   - inside the arguments of a call to one of SINKS (any depth: a + or a ?:
-     there builds the message), but not inside another call there, a
-     function body or an arrow function;
-   - as the whole value of a return: return 'text'; or return ['text'];
-   and in both only when it is not compared (===, !==, ==, !=, <, >, case),
-   not a key (in, [...]), and not followed by a dot or a [.
-   Every other text counts, also a message elsewhere (var broken = '...' in
+   inside the arguments of a call to one of SINKS (any depth: a + or a ?:
+   there builds the message), but not inside another call there, a function
+   body or an arrow function, and only when it is not compared (===, !==, ==,
+   !=, <, >, case), not a key (in, [...]), and not followed by a dot or a [.
+   Every other text counts, also a message elsewhere (a returned message such
+   as 'nested too deep' in js/sync-merge.js scan, var broken = '...' in
    js/sync.js unseal, var at = '...' in js/sync-merge.js problems): a change
    of wording there needs a raise, a change of data never passes. A text of
    one word counts everywhere (stop('unusable', ...) gives a code that sync
@@ -202,11 +201,9 @@ function words(text, change) {
     } else if (p.kind === 'quote') {
       var inner = t.slice(1, -1), before = tail.replace(/\s+$/, ''), after = text.substr(p.at + t.length, 20);
       var inSink = /S[^C]*$/.test(open.join('').replace(/^.*B/, ''));
-      var whole = /(?:^|[^\w$.])return\s*\[?$/.test(before) && /^\s*\]?\s*;/.test(after);
-      var beside = /(?:[=!]=|[<>]=?|(?:^|[^\w$.])(?:case|in))$/.test(before) ||
-        (/[\w$)\]]\s*\[$/.test(before) && !/(?:^|[^\w$.])return\s*\[$/.test(before)) ||
+      var beside = /(?:[=!]=|[<>]=?|(?:^|[^\w$.])(?:case|in)|[\w$)\]]\s*\[)$/.test(before) ||
         /^\s*(?:[=!]=|[<>]|in\b|instanceof\b|\.|\[)/.test(after);
-      if ((inSink || whole) && !beside && /\s/.test(inner) && /[A-Za-z]/.test(inner)) t = change ? change(t) : '\'~\'';
+      if (inSink && !beside && /\s/.test(inner) && /[A-Za-z]/.test(inner)) t = change ? change(t) : '\'~\'';
     }
     out += t;
     tail = (tail + p.seen).slice(-30);
@@ -233,7 +230,7 @@ function chunks(text) {
 }
 /* The names a statement declares: function NAME, or var A = ..., B = ... */
 function declared(code) {
-  var m = /^function ([A-Za-z_$][\w$]*)\(/.exec(code);
+  var m = /^function\s+([A-Za-z_$][\w$]*)\s*\(/.exec(code);
   if (m) return [m[1]];
   if (!/^var /.test(code)) return [];
   var names = [], depth = 0, start = 4, q = null;
@@ -289,7 +286,9 @@ function structure(mergeText, syncText, PGRE, w) {
   var roots = [];
   Object.keys(viaM).sort().forEach(function (name) {
     if (name === 'FORMAT') return;   // the number itself
-    var v = ex[name], src = typeof v === 'function' ? w(v.toString()) : JSON.stringify(v);
+    var v = ex[name], src = typeof v === 'function' ? w(v.toString()) : JSON.stringify(v, function (k, x) {
+      return typeof x === 'function' || Object.prototype.toString.call(x) === '[object RegExp]' ? String(x) : x;
+    });
     out.push(name + '=' + bare(src));
     names.push('export ' + name);
     roots = roots.concat(used(src));
@@ -410,7 +409,7 @@ if (process.argv.indexOf('--show') >= 0) console.log(now.names.join('\n'));
    4600f5e, the commit that added line 2) they gave 663beaf7ac4be112 and
    4144a7a8b71cd244, the values of those lines, on the commit that added the
    line of scheme 3, so the checks did not change with scheme 3; and scheme 3
-   reads all they read. */
+   reads all they read except the wording of messages in error calls. */
 var older = {};
 HISTORY.forEach(function (h) {
   var sc = h.scheme || 1, file = './sync-format-scheme' + sc + '.js';
@@ -485,7 +484,7 @@ same('the way out does not count', MERGE, swap(SYNC, '  function rescue() {', ' 
 function reword(quoted) { return quoted[0] + 'In other words, ' + quoted.slice(1); }
 var reworded = [words(MERGE, reword), words(SYNC, reword)];
 same('the wording of the messages does not count', reworded[0], reworded[1]);
-check('... though it changes the code (words() pairs up the brackets of both files): messages in ' + SINKS.join(', ') + ' and returns',
+check('... though it changes the code (words() pairs up the brackets of both files): messages in ' + SINKS.join(', '),
   reworded[0] !== MERGE && reworded[1] !== SYNC &&
   fingerprint(reworded[0], reworded[1], { quick: true, wording: true }).structure !==
   fingerprint(MERGE, SYNC, { quick: true, wording: true }).structure);
@@ -497,7 +496,8 @@ var counted = [
   "wait('x', function () { return y === 'a b'; });", "return 'a b' + x;", "e.message = 'a b';",
   "stop('x', f('a b'));", "stop(k === 'a b' ? 'x' : 'y');", "stop(k !== 'a b', 'x');", "stop('a b' == k);",
   "stop(CODES['a b']);", "stop('a b'.length);", "stop('a b' in o);", "wait('x', y => y + 'a b');",
-  "x = 1; // wait\n(f, 'a b');", "return 'a b'; }", "bad('a b'));"];
+  "x = 1; // wait\n(f, 'a b');", "return 'a b'; }", "bad('a b'));", "return 'nested too deep';",
+  "return ['not a study state'];"];
 check('words(): a text with a space counts outside a message position', counted.filter(function (c) {
   return words(c) !== c;
 }).length === 0, counted.filter(function (c) { return words(c) !== c; }));
@@ -505,8 +505,7 @@ var blanked = [
   ["throw unusable('Too big: ' + n, true);", "throw unusable('~' + n, true);"],
   ["return stop('code', a ? 'b c' : 'd e');", "return stop('code', a ? '~' : '~');"],
   ["if (x) bad(k + ', field ' + f);", "if (x) bad(k + '~' + f);"],
-  ["throw new Error(\"two words\");", "throw new Error('~');"],
-  ["return 'nested too deep';", "return '~';"], ["return ['not a study state'];", "return ['~'];"],
+  ["throw new Error(\"two words\");", "throw new Error('~');"], ["stop('x', ['a b', 'c d']);", "stop('x', ['~', '~']);"],
   ["// it's 'a note'\nvar r = /'[^']* x/g; /* 'not code' */ bad('a b');", "// it's 'a note'\nvar r = /'[^']* x/g; /* 'not code' */ bad('~');"],
   ["var n = i++ / 2; bad('a b' + n / 2);", "var n = i++ / 2; bad('~' + n / 2);"],
   ["stop('x', (a ? 'b c' : 'd e'), String(n) + ' f g');", "stop('x', (a ? '~' : '~'), String(n) + '~');"]];
