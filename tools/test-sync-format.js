@@ -59,7 +59,7 @@ var SCHEME = 3;
 var HISTORY = [
   { format: 1, fingerprint: '663beaf7ac4be112' },   // scheme 1
   { format: 1, scheme: 2, fingerprint: '4144a7a8b71cd244' },
-  { format: 1, scheme: 3, fingerprint: '223b8223685cda28' }
+  { format: 1, scheme: 3, fingerprint: '8e5d7fc55ea96728' }
 ];
 
 var passed = 0, failed = 0;
@@ -148,16 +148,17 @@ function lex(text) {
    there builds the message), but not inside another call there, a function
    body or an arrow function, and only when it is not compared (===, !==, ==,
    !=, <, >, case), not a key (in, [...]), and not followed by a dot or a [.
-   Every other text counts, also a message elsewhere (a returned message such
-   as 'nested too deep' in js/sync-merge.js scan, var broken = '...' in
-   js/sync.js unseal, var at = '...' in js/sync-merge.js problems): a change
-   of wording there needs a raise, a change of data never passes. A text of
+   Every other text counts, also a message elsewhere: what validate returns
+   (a returned text such as 'nested too deep' in js/sync-merge.js scan, the
+   texts of bad(...) and var at = '...' in js/sync-merge.js problems), which
+   code can compare, and var broken = '...' in js/sync.js unseal. A change of
+   wording there needs a raise, a change of data never passes. A text of
    one word counts everywhere (stop('unusable', ...) gives a code that sync
    decides on). Comments, regular expressions and template texts (`...`)
    stay as they are. If the brackets do not pair up, words() takes nothing
    out. Scheme 3 takes the fingerprint of this. `change`, for the checks
    below, gives another text for each message. */
-var SINKS = ['unusable', 'stop', 'wait', 'fault', 'sorry', 'bad', 'Error'];
+var SINKS = ['unusable', 'stop', 'wait', 'fault', 'sorry', 'Error'];
 var SINK = new RegExp('(?:^|[^\\w$.])(?:' + SINKS.join('|') + ')\\s*$');
 function templateEnd(text, i) {   // i: the opening `; gives the index after the closing one
   var j = i + 1, n = text.length;
@@ -484,8 +485,11 @@ same('the way out does not count', MERGE, swap(SYNC, '  function rescue() {', ' 
 function reword(quoted) { return quoted[0] + 'In other words, ' + quoted.slice(1); }
 var reworded = [words(MERGE, reword), words(SYNC, reword)];
 same('the wording of the messages does not count', reworded[0], reworded[1]);
-check('... though it changes the code (words() pairs up the brackets of both files): messages in ' + SINKS.join(', '),
-  reworded[0] !== MERGE && reworded[1] !== SYNC &&
+var END = "\nfault('a b');";
+check('words() pairs up the brackets of both files (else it takes nothing out)', [MERGE, SYNC].every(function (t) {
+  return /\nfault\('~'\);$/.test(words(t + END));
+}));
+check('... though it changes the code: messages in ' + SINKS.join(', '), reworded[1] !== SYNC &&
   fingerprint(reworded[0], reworded[1], { quick: true, wording: true }).structure !==
   fingerprint(MERGE, SYNC, { quick: true, wording: true }).structure);
 differs('a quoted name still counts', MERGE, swap(SYNC, "k === '__proto__'", "k === '__proto_x'"));
@@ -496,18 +500,18 @@ var counted = [
   "wait('x', function () { return y === 'a b'; });", "return 'a b' + x;", "e.message = 'a b';",
   "stop('x', f('a b'));", "stop(k === 'a b' ? 'x' : 'y');", "stop(k !== 'a b', 'x');", "stop('a b' == k);",
   "stop(CODES['a b']);", "stop('a b'.length);", "stop('a b' in o);", "wait('x', y => y + 'a b');",
-  "x = 1; // wait\n(f, 'a b');", "return 'a b'; }", "bad('a b'));", "return 'nested too deep';",
-  "return ['not a study state'];"];
+  "x = 1; // wait\n(f, 'a b');", "return 'a b'; }", "fault('a b'));", "return 'nested too deep';",
+  "return ['not a study state'];", "if (x) bad(k + ', field ' + f);"];
 check('words(): a text with a space counts outside a message position', counted.filter(function (c) {
   return words(c) !== c;
 }).length === 0, counted.filter(function (c) { return words(c) !== c; }));
 var blanked = [
   ["throw unusable('Too big: ' + n, true);", "throw unusable('~' + n, true);"],
   ["return stop('code', a ? 'b c' : 'd e');", "return stop('code', a ? '~' : '~');"],
-  ["if (x) bad(k + ', field ' + f);", "if (x) bad(k + '~' + f);"],
+  ["if (x) fault(k + ', field ' + f);", "if (x) fault(k + '~' + f);"],
   ["throw new Error(\"two words\");", "throw new Error('~');"], ["stop('x', ['a b', 'c d']);", "stop('x', ['~', '~']);"],
-  ["// it's 'a note'\nvar r = /'[^']* x/g; /* 'not code' */ bad('a b');", "// it's 'a note'\nvar r = /'[^']* x/g; /* 'not code' */ bad('~');"],
-  ["var n = i++ / 2; bad('a b' + n / 2);", "var n = i++ / 2; bad('~' + n / 2);"],
+  ["// it's 'a note'\nvar r = /'[^']* x/g; /* 'not code' */ fault('a b');", "// it's 'a note'\nvar r = /'[^']* x/g; /* 'not code' */ fault('~');"],
+  ["var n = i++ / 2; fault('a b' + n / 2);", "var n = i++ / 2; fault('~' + n / 2);"],
   ["stop('x', (a ? 'b c' : 'd e'), String(n) + ' f g');", "stop('x', (a ? '~' : '~'), String(n) + '~');"]];
 check('bare(): white space inside a quoted text counts', bare("x('a b');") !== bare("x('ab');") &&
   bare("x( 'a b' ) ; // 'c'") === bare("x('a b');"));
