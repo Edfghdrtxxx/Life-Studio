@@ -114,35 +114,76 @@ function dayBefore(s) {
   d.setUTCDate(d.getUTCDate() - 1);
   return d.toISOString().slice(0, 10);
 }
+function dayAfter(s) {
+  if (!isDay(s)) return null;
+  var d = new Date(s + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+}
+function has(o, k) { return isObj(o) && Object.prototype.hasOwnProperty.call(o, k); }
+// The app's study day on this computer: it starts at 03:00 (js/srs.js dayOf).
+function studyDay(now) {
+  var d = new Date(now || Date.now()), start = new Date(d.getTime());
+  start.setHours(3, 0, 0, 0);
+  if (d.getTime() < start.getTime()) start.setDate(start.getDate() - 1);
+  return start.getFullYear() + '-' + String(start.getMonth() + 1).padStart(2, '0') + '-' + String(start.getDate()).padStart(2, '0');
+}
+/* Streak records change only when the user studies (js/store.js touchDay,
+   js/formula-checkin.js). `best` must not drop; `current` may drop only when
+   `lastDay` moved to a later date that is not the next day. */
 function streakOk(a, b) {
   if (!isObj(a) || !isObj(b)) return false;
   if (!keeps(typeof a.best === 'number' ? a.best : 0, b.best)) return false;
-  var al = a.lastDay || '', bl = b.lastDay || '';
-  return bl > al || (bl === al && keeps(typeof a.current === 'number' ? a.current : 0, b.current));
+  var al = a.lastDay || '', bl = b.lastDay || '', cur = typeof a.current === 'number' ? a.current : 0;
+  if (bl === al || bl === dayAfter(al)) return keeps(cur, b.current);
+  return isDay(bl) && bl > al;
 }
-// `today` and today's card batch: free on a new study day, only growth on the same day.
-function dayOk(k, a, b, before, after) {
-  var da = isObj(before.today) ? before.today.date : null, db = isObj(after.today) ? after.today.date : null;
-  if (k === 'today') return da !== db || keeps(a, b);
-  if (!isObj(a) || (isObj(b) && a.date !== b.date)) return true;
-  if (!isObj(b)) return false;
+/* `today` may start anew only with a later date. Today's card batch is free
+   when it is not from the current study day; from the current day, every card
+   stays and its date stays. */
+function dayOk(k, a, b, before, after, now) {
+  if (k === 'today') {
+    var da = isObj(a) ? a.date : null, db = isObj(b) ? b.date : null;
+    if (da !== db) return isDay(db) && (!isDay(da) || db > da);
+    return keeps(a, b);
+  }
+  if (!isObj(a) || a.date !== now) return true;
+  if (!isObj(b) || b.date !== now) return false;
   var have = new Set([].concat(b.reviewIds || [], b.newIds || [], b.softIds || []));
   return [].concat(a.reviewIds || [], a.newIds || [], a.softIds || []).every(function (id) { return have.has(id); });
 }
-/* Review rows: none may go, and `prev` (what Undo restores) may go only where
-   the app's slimReviewLog drops it (js/srs.js): a row dated before yesterday
-   that is not the card's last row nor the review its card names. */
-function reviewsOk(a, b, after) {
-  var at = new Map(), last = {}, since = dayBefore(isObj(after.today) && after.today.date);
+// A list that keeps only its newest `cap` entries: the oldest may go at the cap.
+function cappedOk(a, b, cap) {
+  if (!Array.isArray(a) || !Array.isArray(b)) return false;
+  for (var k = 0; k <= a.length; k++) {
+    if (k > 0 && b.length !== cap) return false;
+    var rest = a.slice(k);
+    if (b.length >= rest.length && rest.every(function (x, i) { return same(x, b[i]); })) return true;
+  }
+  return false;
+}
+/* Review rows: none may go, and `prev` (what Undo restores, null for a first
+   grade) may go only where the app's slimReviewLog drops it (js/srs.js): a
+   row dated before the study day's yesterday that is not the card's last row
+   nor the review its card names. Rows are counted, so one of two equal rows
+   cannot go unseen. */
+function reviewsOk(a, b, after, now) {
+  var at = new Map(), last = {}, since = dayBefore(now);
   var cards = isObj(after.cards) ? after.cards : {};
-  b.forEach(function (r, i) { var key = rowKey(r); if (!at.has(key)) at.set(key, i); if (isObj(r)) last[String(r.id)] = i; });
+  b.forEach(function (r, i) {
+    var key = rowKey(r);
+    if (!at.has(key)) at.set(key, []);
+    at.get(key).push(i);
+    if (isObj(r)) last[String(r.id)] = i;
+  });
   var lost = 0, prevLost = 0;
   a.forEach(function (r) {
-    var i = at.get(rowKey(r));
-    if (i === undefined) { lost++; return; }
-    if (!isObj(r) || !r.prev) return;
+    var list = at.get(rowKey(r));
+    if (!list || !list.length) { lost++; return; }
+    var i = list.shift();
+    if (!has(r, 'prev')) return;
     var s = b[i];
-    if (isObj(s) && s.prev) { if (!same(s.prev, r.prev)) prevLost++; return; }
+    if (has(s, 'prev')) { if (!same(s.prev, r.prev)) prevLost++; return; }
     var card = isObj(cards[r.id]) ? cards[r.id] : null;
     var slim = since && typeof r.d === 'string' && r.d < since && last[String(r.id)] !== i &&
       !(card && r.op && card.lastReviewOpId === r.op);
@@ -152,9 +193,10 @@ function reviewsOk(a, b, after) {
 }
 
 /* Compares two states. Returns { lines, failures }: report lines with no text
-   of the data, and the keys whose change is not allowed (see DAY, BEST, GROW). */
-function compare(before, after) {
-  var lines = [], failures = [];
+   of the data, and the keys whose change is not allowed (see DAY, BEST, GROW).
+   opts.now: the app's study day during the run (default: this computer's). */
+function compare(before, after, opts) {
+  var lines = [], failures = [], now = (opts && opts.now) || studyDay();
   function pad(s, n) { s = String(s); return s + ' '.repeat(Math.max(1, n - s.length)); }
   function entries(k, a, b) {   // added, removed and changed entries of a map or list
     if (!isObj(a) || !isObj(b)) return '';
@@ -182,11 +224,13 @@ function compare(before, after) {
       verdict = 'expected: this profile is not connected to sync';
     } else if (!(k in after)) verdict = null;
     else if (DAY.indexOf(k) !== -1) verdict = 'session state';
-    else if (k === 'today' || k === 'formulaDay') verdict = dayOk(k, a, b, before, after) ? 'new day, or only grew' : null;
+    else if (k === 'today' || k === 'formulaDay') verdict = dayOk(k, a, b, before, after, now) ? 'new day, or only grew' : null;
     else if (BEST.indexOf(k) !== -1) verdict = streakOk(a, b) ? 'best kept, current follows the day' : null;
+    // The app keeps the newest 300 focus sessions (js/timer.js).
+    else if (k === 'focusSessions') verdict = cappedOk(a, b, 300) ? 'only grew' : null;
     else if (GROW.indexOf(k) !== -1) verdict = keeps(a, b) ? 'only grew' : null;
     else if (k === 'cardReviews' && Array.isArray(a) && Array.isArray(b)) {
-      var rv = reviewsOk(a, b, after);
+      var rv = reviewsOk(a, b, after, now);
       line += '   (rows lost ' + rv.lost + ', prev lost where Undo needs it ' + rv.prevLost + ')';
       verdict = rv.lost || rv.prevLost ? null : 'no row lost; prev gone only on old rows';
     } else verdict = null;
@@ -239,11 +283,13 @@ function stopChrome(proc) {
 }
 /* Chrome's helper processes can write into the profile after the main one
    ends: wait until no process names the folder, then delete it. */
+// pgrep and pkill read a pattern: match the folder's path as plain text.
+function rx(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+function inUse(dir) {
+  try { execFileSync('pgrep', ['-f', rx(dir)], { stdio: 'ignore' }); return true; } catch (e) { return false; }   // none (or no pgrep)
+}
 async function removeProfile(dir) {
-  for (var i = 0; i < 25; i++) {
-    try { execFileSync('pgrep', ['-f', dir], { stdio: 'ignore' }); } catch (e) { break; }   // none left (or no pgrep)
-    await sleep(200);
-  }
+  for (var i = 0; i < 25 && inUse(dir); i++) await sleep(200);
   for (var j = 0; j < 5 && fs.existsSync(dir); j++) {
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* try again */ }
     await sleep(300);
@@ -251,18 +297,24 @@ async function removeProfile(dir) {
   return !fs.existsSync(dir);
 }
 /* A run killed with SIGKILL leaves its Chrome and its profile. When the run
-   that a folder names is gone, stop the Chrome that uses the folder and delete it. */
+   that a folder names is gone, stop the Chrome that uses the folder and delete it.
+   A folder of an older version of this script names no run: delete it when no
+   process uses it. Returns how many such folders stay on disk. */
 async function sweepStale() {
-  var dir = os.tmpdir(), names = [];
-  try { names = fs.readdirSync(dir); } catch (e) { return; }
+  var dir = os.tmpdir(), names = [], left = 0;
+  try { names = fs.readdirSync(dir); } catch (e) { return 0; }
   for (var i = 0; i < names.length; i++) {
-    var m = /^ls-real-data-(\d+)-/.exec(names[i]);
+    var m = /^ls-real-data-(?:(\d+)-)?[A-Za-z0-9]{6}$/.exec(names[i]);
     if (!m) continue;
-    try { process.kill(Number(m[1]), 0); continue; } catch (e) { if (e.code !== 'ESRCH') continue; }
     var p = path.join(dir, names[i]);
-    try { execFileSync('pkill', ['-f', p], { stdio: 'ignore' }); } catch (e) { /* nothing running */ }
-    console.log((await removeProfile(p)) ? 'Removed a profile left by a run that was killed.' : 'Could not delete the old profile ' + p);
+    if (m[1]) {
+      try { process.kill(Number(m[1]), 0); continue; } catch (e) { if (e.code !== 'ESRCH') continue; }
+      try { execFileSync('pkill', ['-f', rx(p)], { stdio: 'ignore' }); } catch (e) { /* nothing running */ }
+    } else if (inUse(p)) continue;
+    if (await removeProfile(p)) console.log('Removed a profile left by a run that was killed.');
+    else { left++; console.log('Could not delete the old profile ' + p); }
   }
+  return left;
 }
 function isHelper(u) { return /^https?:\/\/(127\.0\.0\.1|localhost):(4789|4790)\//.test(String(u)); }
 // Where a message came from, never what it says: the text may quote the data.
@@ -296,7 +348,7 @@ async function main() {
   }
   var text = JSON.stringify(before);
   var cdpPort = await freePort();
-  await sweepStale();
+  var oldLeft = await sweepStale();
   // The folder names this run's process id, so a later run can clean up after a SIGKILL.
   var profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ls-real-data-' + process.pid + '-'));
   // A proxy that does not exist, loopback included: no web request leaves this
@@ -322,6 +374,7 @@ async function main() {
   });
   ['uncaughtException', 'unhandledRejection'].forEach(function (ev) {
     process.on(ev, function (e) {
+      failed = true;
       console.log('Stopped by an error in this script (' + ((e && e.name) || ev) + ').');
       end().then(function () { process.exit(1); });
     });
@@ -455,6 +508,9 @@ async function main() {
     var saved2 = await save();
     await sleep(300);
     var after = await stored();
+    // The study day by the app's own clock, for today's batch and the review rows.
+    var now = await ev('PGRE.srs && PGRE.srs.today ? PGRE.srs.today() : null');
+    if (!isDay(now)) { now = studyDay(); console.log('The app gave no study day; using ' + now + ' from this computer.'); }
 
     console.log('');
     console.log('Saves: ' + saved1 + ', ' + saved2 + '. Write counter: copy ' + before._rev + ', first save ' +
@@ -466,10 +522,10 @@ async function main() {
     }
     console.log('');
     console.log('Data after the reload and the second save:');
-    var cmp = compare(before, after);
+    var cmp = compare(before, after, { now: now });
     cmp.lines.forEach(function (l) { console.log(l); });
     if (cmp.failures.length) failed = true;
-    var mem = compare(before, memory);
+    var mem = compare(before, memory, { now: now });
     console.log('');
     console.log('In memory before the reload: ' + (mem.failures.length ? 'lost or changed: ' + mem.failures.join(', ') : 'nothing lost'));
     if (mem.failures.length) failed = true;
@@ -507,7 +563,7 @@ async function main() {
     await end();   // Chrome stops before the connection closes
     try { if (ws) ws.close(); } catch (e) {}
   }
-  if (profileLeft) failed = true;   // the copy would stay on disk
+  if (profileLeft || oldLeft) failed = true;   // a copy would stay on disk
   console.log('');
   console.log(failed ? 'RESULT: FAILED' : 'RESULT: OK');
   process.exit(failed ? 1 : 0);
