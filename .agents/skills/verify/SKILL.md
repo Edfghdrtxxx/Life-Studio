@@ -22,16 +22,17 @@ Chrome on `about:blank`, never on the app:
 
 Connect: `GET http://127.0.0.1:9333/json/list` → the page target's
 `webSocketDebuggerUrl` → send `{id, method, params}` frames. Send these three
-first, in this order, so the app never reaches the OrbitOS status bridge (see
-Gotchas):
+first, in this order, so the app never reaches the OrbitOS status bridge or the
+Mac's disk backup helper (see Gotchas):
 
 1. `Network.enable`
 2. `Network.setBlockedURLs` with
-   `{urls: ['*://127.0.0.1:4789/*', '*://localhost:4789/*']}`
+   `{urls: ['*://127.0.0.1:4789/*', '*://localhost:4789/*',
+   '*://127.0.0.1:4790/*', '*://localhost:4790/*']}`
 3. `Page.navigate` with `{url: 'http://localhost:8123/'}`
 
 Count the `Network.requestWillBeSent` and `Network.responseReceived` events whose
-URL is on port 4789. Before you quit Chrome, assert that `responseReceived` is 0.
+URL is on port 4789 or 4790. Before you quit Chrome, assert that `responseReceived` is 0.
 
 The workhorses are `Runtime.evaluate` (`returnByValue: true, awaitPromise: true`)
 and `Page.captureScreenshot`. A ~60-line driver (`connect/ev/shot/go/click`)
@@ -56,8 +57,11 @@ suffices. Keep its one connection open until Chrome quits.
   to `http://127.0.0.1:4789/pgre-status` when `index.html` loads and every 30 s
   after. The bridge accepts any origin and replaces `~/.orbitos/pgre-status.json`,
   which agents read as the user's real study status. One load from a test profile
-  therefore overwrites the real status with an empty or fixture summary. Every
-  automated session that loads `index.html` needs one of two guards:
+  therefore overwrites the real status with an empty or fixture summary. Port
+  4790 is the Mac's disk backup helper (`tools/pgre-backup-helper.py`):
+  `js/backup.js` sends each saved state there from `file://` and `localhost`
+  (`PGRE.localHelperAvailable` in `js/status.js`). Every automated session that
+  loads `index.html` needs one of two guards, against both ports:
   - Raw CDP: the three calls in the launch recipe. Reference:
     `tools/test-pack-launch-chrome.js`, `tools/test-intensity-chrome.js`. The
     block belongs to one tab and one CDP connection. A second tab
