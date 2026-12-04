@@ -4,24 +4,37 @@
 
    Puts the copy into the localStorage of a new headless Chrome profile, opens
    this checkout's index.html over file:// (as the Mac opens it), lets the app
-   start, draws the main pages, saves once, and compares the saved state with
-   the copy. Then runs the app's own data check (PGRE.syncMerge.check) on the
-   copy and on the result. Prints counts, numbers and key names only, never
-   the text of the copy.
+   start, draws the main pages and saves. Then it reloads the page, so the app
+   reads what it wrote, saves again, and compares that state, and the state in
+   memory before the reload, with the copy. It also runs the app's own data
+   check (PGRE.syncMerge.check) on the copy and on the result.
 
-   Safety: the profile is new and is deleted at the end; nothing else is
-   written. Before the page loads, requests to the Mac's helpers (status
-   bridge on 4789, disk backup on 4790) and to GitHub are blocked; the run
-   fails if one of them answered. The copy holds private data: keep it out of
-   the repository.
+   What it covers: load, one-time migrations, drawing the pages, and two saves
+   and loads, with sync off. The profile is not connected to sync, so it does
+   not test sync; changes to sync still need the sync tests.
+
+   Every top-level key must stay as it was, except the current day and
+   session, records whose `best` must not go down, and logs that may only grow
+   (see the lists below). Any other change fails the run: when a new version
+   changes stored data on purpose, read the lines marked "<-".
+
+   Privacy: prints counts, numbers, key names and code locations only, never
+   text from the copy or from the page. The copy must not lie inside this
+   checkout (the repository is public).
+
+   Safety: the profile is new and is deleted at the end, also when the run is
+   stopped. Chrome runs behind a proxy that does not exist, so no web request
+   leaves it, the Mac's helpers on 4789 and 4790 included; those two and
+   GitHub are also blocked through the debugging connection.
 
    Run: node tools/check-real-data-chrome.js <copy.json>
    The copy is the raw text of localStorage['pgre-state-v1'], or JSON that
    holds that state under "state". The book bank (content/bank/, gitignored)
    should be present in this checkout; without it the run warns.
-   Exit 0: no protected count went down, no page error, and the data check
-   found nothing new. Exit 1: one of those failed. Exit 2: no Chrome, or the
-   copy cannot be read. */
+   Exit 0: nothing lost or changed outside the allowed keys, the app saved,
+   no page error, no web request, and the data check found nothing new.
+   Exit 1: one of those failed, or the run did not finish. Exit 2: no Chrome,
+   or the copy cannot be read or lies inside this checkout. */
 'use strict';
 
 var fs = require('fs');
@@ -38,20 +51,22 @@ var BLOCKED = HELPERS.concat(['*://api.github.com/*', '*://github.com/*',
   '*://*.github.io/*', '*://*.githubusercontent.com/*']);
 var ROUTES = ['#/', '#/formulas', '#/history', '#/mistakes', '#/plan', '#/analytics',
   '#/study-time', '#/achievements', '#/settings'];
-// A drop in one of these is lost study data. Other changes are reported only:
-// a later day can reset `today` or the current streak, and a migration can
-// trim old review rows.
-var PROTECTED = ['cards', 'userCards', 'notes', 'bookmarks', 'cardNotes', 'questions',
-  'mistakes', 'attempts', 'sessions', 'exams', 'daysActive', 'cardReviews', 'studyLog', 'xp'];
+// How a top-level key may change in a run that loses nothing. Any other
+// change fails, and so does a key that goes missing: a false failure costs a
+// look, a false OK costs data.
+// The current day and session: the app's start or a new study day rebuilds them.
+var DAY = ['_rev', 'today', 'formulaStudy', 'formulaStudyEnd', 'formulaDay', 'timer',
+  'lastFormulaReceipt', 'lastAgentReceipt'];
+// Records whose `best` must not go down; their other fields follow the day.
+var BEST = ['streak', 'formulaCheckIn'];
+// Logs that may only grow: every entry stays, and no number in it goes down.
+var GROW = ['studyLog', 'migrations'];
+// Records whose entry names are field names, so the report may list them.
+var FIELDS = ['settings', 'today', 'streak', 'formulaCheckIn', 'timer', 'timerStats', 'topics',
+  'flags', 'migrations', 'formulaDay', 'formulaStudy', 'formulaStudyEnd', '_sync'];
 
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 function isObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
-function size(v) {
-  if (Array.isArray(v)) return v.length;
-  if (isObj(v)) return Object.keys(v).length;
-  if (typeof v === 'number') return v;
-  return null;
-}
 function describe(v) {
   if (v === undefined) return 'missing';
   if (v === null) return 'null';
@@ -61,70 +76,87 @@ function describe(v) {
   if (typeof v === 'string') return 'text of ' + v.length + ' characters';
   return typeof v;
 }
-function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+// JSON with sorted keys, so that a save which only reorders keys is no change.
+function canon(v) {
+  if (Array.isArray(v)) return '[' + v.map(canon).join(',') + ']';
+  if (isObj(v)) {
+    return '{' + Object.keys(v).sort().map(function (k) { return JSON.stringify(k) + ':' + canon(v[k]); }).join(',') + '}';
+  }
+  return v === undefined ? 'null' : JSON.stringify(v);
+}
+function same(a, b) { return canon(a) === canon(b); }
+// A review row without `prev`: the app may drop `prev` from old rows (js/srs.js).
 function rowKey(r) {
-  if (isObj(r) && r.op) return 'op:' + r.op;
   var c = isObj(r) ? Object.assign({}, r) : r;
   if (isObj(c)) delete c.prev;
-  return JSON.stringify(c);
+  return canon(c);
+}
+// True when b keeps everything of a: every entry still there, no number lower.
+function keeps(a, b) {
+  if (typeof a === 'number') return typeof b === 'number' && b >= a;
+  if (Array.isArray(a)) {
+    return Array.isArray(b) && b.length >= a.length && a.every(function (x, i) { return keeps(x, b[i]); });
+  }
+  if (isObj(a)) return isObj(b) && Object.keys(a).every(function (k) { return k in b && keeps(a[k], b[k]); });
+  return a === b;
 }
 
-/* Compares two states. Returns { lines, drops }: report lines with no content
-   of the data, and the protected keys whose count went down. */
+/* Compares two states. Returns { lines, failures }: report lines with no text
+   of the data, and the keys whose change is not allowed (see DAY, BEST, GROW). */
 function compare(before, after) {
-  var lines = [], drops = [];
+  var lines = [], failures = [];
   function pad(s, n) { s = String(s); return s + ' '.repeat(Math.max(1, n - s.length)); }
-  lines.push(pad('', 24) + pad('copy', 12) + 'after');
-  PROTECTED.forEach(function (k) {
-    var a = size(before[k]), b = size(after[k]);
-    if (a === null && b === null) return;
-    var mark = '';
-    if (a !== null && (b === null || b < a)) { drops.push(k); mark = '   <- went down'; }
-    lines.push(pad(k, 24) + pad(a === null ? '-' : a, 12) + (b === null ? '-' : b) + mark);
-  });
-  ['current', 'best'].forEach(function (f) {
-    var a = isObj(before.streak) ? before.streak[f] : undefined;
-    var b = isObj(after.streak) ? after.streak[f] : undefined;
-    var mark = '';
-    if (f === 'best' && typeof a === 'number' && !(b >= a)) { drops.push('streak.best'); mark = '   <- went down'; }
-    lines.push(pad('streak.' + f, 24) + pad(describe(a), 12) + describe(b) + mark);
-  });
-  var rb = Array.isArray(before.cardReviews) ? before.cardReviews : [];
-  var ra = Array.isArray(after.cardReviews) ? after.cardReviews : [];
-  function withPrev(rows) { return rows.filter(function (r) { return isObj(r) && r.prev; }).length; }
-  var kept = new Set(ra.map(rowKey));
-  lines.push(pad('review rows with prev', 24) + pad(withPrev(rb), 12) + withPrev(ra));
-  lines.push(pad('review rows removed', 24) + rb.filter(function (r) { return !kept.has(rowKey(r)); }).length);
-  lines.push('');
-  var keys = Array.from(new Set(Object.keys(before).concat(Object.keys(after)))).sort();
-  var changed = keys.filter(function (k) { return !same(before[k], after[k]); });
-  lines.push(changed.length ? 'Top-level keys that changed:' : 'No top-level key changed.');
-  changed.forEach(function (k) {
-    var a = before[k], b = after[k], line = '  ' + k + ': ' + describe(a) + ' -> ' + describe(b);
-    if (isObj(a) && isObj(b)) {
-      var sub = Array.from(new Set(Object.keys(a).concat(Object.keys(b))));
-      var added = sub.filter(function (s) { return !(s in a); });
-      var gone = sub.filter(function (s) { return !(s in b); });
-      var diff = sub.filter(function (s) { return s in a && s in b && !same(a[s], b[s]); });
-      line += ' (' + added.length + ' added, ' + gone.length + ' removed, ' + diff.length + ' changed';
-      // Field names of small records (settings, today, streak); never the ids in a data map.
-      if (sub.length <= 40 && PROTECTED.indexOf(k) === -1 && added.length + gone.length + diff.length) {
-        line += ': ' + added.map(function (s) { return '+' + s; })
-          .concat(gone.map(function (s) { return '-' + s; }), diff).join(', ');
-      }
-      line += ')';
+  function entries(k, a, b) {   // added, removed and changed entries of a map or list
+    if (!isObj(a) || !isObj(b)) return '';
+    var sub = Array.from(new Set(Object.keys(a).concat(Object.keys(b))));
+    var added = sub.filter(function (s) { return !(s in a); });
+    var gone = sub.filter(function (s) { return !(s in b); });
+    var diff = sub.filter(function (s) { return s in a && s in b && !same(a[s], b[s]); });
+    var out = ' (' + added.length + ' added, ' + gone.length + ' removed, ' + diff.length + ' changed';
+    // Field names of small records only; never the ids in a data map.
+    if (FIELDS.indexOf(k) !== -1 && added.length + gone.length + diff.length) {
+      out += ': ' + added.map(function (s) { return '+' + s; })
+        .concat(gone.map(function (s) { return '-' + s; }), diff).join(', ');
     }
-    // Expected here: this profile is not connected to sync, and save() drops
-    // a sync record that no sync setting of this browser owns (js/store.js).
-    if (k === '_sync' && b === undefined) line += ' (expected: this profile is not connected to sync)';
+    return out + ')';
+  }
+  var keys = Array.from(new Set(Object.keys(before).concat(Object.keys(after)))).sort();
+  lines.push(pad('', 22) + pad('copy', 24) + 'after');
+  keys.forEach(function (k) {
+    var a = before[k], b = after[k], line = pad(k, 22) + pad(describe(a), 24) + describe(b);
+    if (same(a, b)) { lines.push(line); return; }
+    var verdict;
+    if (!(k in before)) verdict = 'new key';
+    else if (k === '_sync' && b === undefined) {
+      // save() drops a sync record that no sync setting of this browser owns (js/store.js).
+      verdict = 'expected: this profile is not connected to sync';
+    } else if (!(k in after)) verdict = null;
+    else if (DAY.indexOf(k) !== -1) verdict = 'current day or session';
+    else if (BEST.indexOf(k) !== -1) {
+      verdict = isObj(a) && isObj(b) && keeps(a.best === undefined ? 0 : a.best, b.best === undefined ? 0 : b.best) ? 'best kept' : null;
+    } else if (GROW.indexOf(k) !== -1) verdict = keeps(a, b) ? 'only grew' : null;
+    else if (k === 'cardReviews' && Array.isArray(a) && Array.isArray(b)) {
+      var kept = new Set(b.map(rowKey));
+      var lost = a.filter(function (r) { return !kept.has(rowKey(r)); }).length;
+      var prevA = a.filter(function (r) { return isObj(r) && r.prev; }).length;
+      var prevB = b.filter(function (r) { return isObj(r) && r.prev; }).length;
+      line += '   (rows lost ' + lost + ', rows with prev ' + prevA + ' -> ' + prevB + ')';
+      verdict = lost ? null : 'no row lost';
+    } else verdict = null;
+    if (Array.isArray(a) && Array.isArray(b) && k !== 'cardReviews') {
+      var have = new Set(b.map(canon));
+      line += '   (' + a.filter(function (x) { return !have.has(canon(x)); }).length + ' of the copy gone)';
+    } else line += entries(k, a, b);
+    if (verdict) line += '   ok: ' + verdict;
+    else { line += '   <- LOST OR CHANGED'; failures.push(k); }
     lines.push(line);
   });
   var da = isObj(before.today) ? before.today.date : null, db = isObj(after.today) ? after.today.date : null;
   if (da && db && da !== db) {
-    lines.push('The copy is from the study day ' + da + ' and the app started ' + db + ': `today`, the current');
-    lines.push('streak, the study log and a Recall session left open can change for that reason.');
+    lines.push('The copy is from the study day ' + da + ' and the app started ' + db + ': the current day,');
+    lines.push('the current streak and a Recall session left open can change for that reason.');
   }
-  return { lines: lines, drops: drops };
+  return { lines: lines, failures: failures };
 }
 
 function readCopy(file) {
@@ -172,12 +204,26 @@ async function removeProfile(dir) {
   return !fs.existsSync(dir);
 }
 function isHelper(u) { return /^https?:\/\/(127\.0\.0\.1|localhost):(4789|4790)\//.test(String(u)); }
+// Where a message came from, never what it says: the text may quote the data.
+function where(d) {
+  var f = d && d.stackTrace && d.stackTrace.callFrames && d.stackTrace.callFrames[0];
+  var url = (f && f.url) || (d && d.url) || '';
+  var line = f ? f.lineNumber : d && d.lineNumber, col = f ? f.columnNumber : d && d.columnNumber;
+  return (url ? path.basename(url.split('?')[0]) : 'unknown place') + (line >= 0 ? ':' + (line + 1) + ':' + (col + 1) : '');
+}
 
 async function main() {
+  process.exitCode = 1;   // only a finished run sets 0
   var file = process.argv[2];
   if (!file) { console.error('Usage: node tools/check-real-data-chrome.js <copy.json>'); process.exit(2); }
+  try { file = fs.realpathSync(path.resolve(file)); } catch (e) { console.error('The copy cannot be read (' + (e.code || e.name) + ').'); process.exit(2); }
+  if (file.startsWith(fs.realpathSync(ROOT) + path.sep)) {
+    console.error('The copy lies inside this checkout, and the repository is public. Keep it outside, for example in your own backups folder.');
+    process.exit(2);
+  }
   var before;
-  try { before = readCopy(path.resolve(file)); } catch (e) { console.error('The copy cannot be read: ' + e.message); process.exit(2); }
+  // The error's name only: a parse error quotes text around the fault.
+  try { before = readCopy(file); } catch (e) { console.error('The copy cannot be read (' + (e.code || e.name) + ').'); process.exit(2); }
   var chromeBin = findChrome();
   if (!chromeBin) { console.error('Chrome not found (set CHROME_BIN).'); process.exit(2); }
   if (!fs.existsSync(path.join(ROOT, 'content', 'bank'))) {
@@ -186,11 +232,35 @@ async function main() {
   var text = JSON.stringify(before);
   var cdpPort = await freePort();
   var profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ls-real-data-'));
+  // A proxy that does not exist, loopback included: no web request leaves this
+  // Chrome, also after the debugging connection ends.
   var chrome = spawn(chromeBin, ['--headless=new', '--remote-debugging-port=' + cdpPort,
     '--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check',
+    '--proxy-server=http://127.0.0.1:9', '--proxy-bypass-list=<-loopback>',
+    '--disable-background-networking', '--disable-component-update',
     '--window-size=1280,900', 'about:blank'], { stdio: 'ignore' });
-  var errors = [], warnings = [], helper = { sent: 0, answered: 0 }, hosts = new Set(), shown = new Set();
-  var ws = null, failed = false;
+  var ending = null;
+  function end() {   // stop Chrome, then delete the profile; every caller waits for the same run
+    if (!ending) ending = (async function () {
+      await stopChrome(chrome);
+      if (!(await removeProfile(profile))) console.log('Could not delete the profile ' + profile);
+    })();
+    return ending;
+  }
+  ['SIGINT', 'SIGTERM', 'SIGHUP'].forEach(function (sig) {
+    process.on(sig, function () {
+      console.log('Stopped (' + sig + ').');
+      end().then(function () { process.exit(1); });
+    });
+  });
+  var errors = [], warnings = [], helper = { sent: 0, answered: 0 }, hosts = new Set(), shown = 0;
+  var ws = null, failed = false, pending = new Map(), dead = null;
+  function dropAll(why) {   // a closed connection or a dead Chrome settles every waiting command
+    dead = dead || why;
+    pending.forEach(function (q) { q.reject(new Error(why)); });
+    pending.clear();
+  }
+  chrome.once('exit', function () { dropAll('Chrome exited during the run'); });
   try {
     var wsUrl = null;
     for (var i = 0; i < 50 && !wsUrl; i++) {
@@ -203,16 +273,16 @@ async function main() {
     }
     if (!wsUrl) throw new Error('no CDP page target');
     ws = new WebSocket(wsUrl);
-    var seq = 1, pending = new Map();
+    var seq = 1;
+    ws.onclose = function () { dropAll('the debugging connection closed'); };
     ws.onmessage = function (m) {
       var msg = JSON.parse(m.data), p = msg.params || {};
       if (msg.method === 'Runtime.exceptionThrown') {
         var d = p.exceptionDetails || {};
-        errors.push(String((d.exception && d.exception.description) || d.text || 'exception').slice(0, 300));
+        errors.push(((d.exception && d.exception.className) || 'exception') + ' at ' + where(d));
       }
       if (msg.method === 'Runtime.consoleAPICalled' && (p.type === 'error' || p.type === 'warning')) {
-        var t = (p.args || []).map(function (a) { return a.value !== undefined ? String(a.value) : (a.description || a.type); }).join(' ');
-        (p.type === 'error' ? errors : warnings).push(('console.' + p.type + ': ' + t).slice(0, 300));
+        (p.type === 'error' ? errors : warnings).push('console.' + p.type + ' at ' + where(p));
       }
       if (msg.method === 'Network.requestWillBeSent') {
         var u = p.request.url;
@@ -228,27 +298,43 @@ async function main() {
     await new Promise(function (res, rej) { ws.onopen = res; ws.onerror = rej; });
     var send = function (method, params) {
       return new Promise(function (resolve, reject) {
-        var id = seq++;
-        pending.set(id, { resolve: resolve, reject: reject });
-        ws.send(JSON.stringify({ id: id, method: method, params: params || {} }));
+        if (dead) return reject(new Error(dead));
+        var id = seq++, timer = setTimeout(function () {
+          if (pending.delete(id)) reject(new Error(method + ' got no answer in 30 s'));
+        }, 30000);
+        pending.set(id, {
+          resolve: function (v) { clearTimeout(timer); resolve(v); },
+          reject: function (e) { clearTimeout(timer); reject(e); }
+        });
+        try { ws.send(JSON.stringify({ id: id, method: method, params: params || {} })); }
+        catch (e) { pending.delete(id); clearTimeout(timer); reject(e); }
       });
     };
     var ev = async function (expression) {
       var r = await send('Runtime.evaluate', { expression: expression, returnByValue: true, awaitPromise: true });
-      if (r.exceptionDetails) throw new Error('evaluate: ' + String(r.exceptionDetails.text || '').slice(0, 300));
+      if (r.exceptionDetails) throw new Error('evaluate: ' + where(r.exceptionDetails));
       return r.result.value;
     };
     var waitFor = async function (expression, label, tries) {
       for (var t = 0; t < (tries || 150); t++) {
-        try { if (await ev(expression)) return; } catch (e) { /* page mid-navigation */ }
+        try { if (await ev(expression)) return; } catch (e) { if (dead) throw e; /* else page mid-navigation */ }
         await sleep(100);
       }
       throw new Error('timed out waiting for ' + label);
     };
-    var toasts = async function () {
-      var got = await ev('Array.from(document.querySelectorAll(".toast,[class*=toast]")).filter(function (x) {' +
-        ' return x.getBoundingClientRect().width > 0; }).map(function (x) { return x.innerText.trim().slice(0, 160); })');
-      (got || []).forEach(function (t) { if (t) shown.add(t); });
+    var toasts = async function () {   // a count: the text may quote the data
+      shown = Math.max(shown, await ev('Array.from(document.querySelectorAll(".toast,[class*=toast]")).filter(function (x) {' +
+        ' return x.getBoundingClientRect().width > 0; }).length') || 0);
+    };
+    var started = '!!(window.PGRE && PGRE.store && PGRE.store.state && document.querySelector("#view") &&' +
+      ' document.querySelector("#view").innerText.trim().length)';
+    var stored = async function () {
+      var t = await ev('localStorage.getItem(' + JSON.stringify(KEY) + ')');
+      if (typeof t !== 'string') throw new Error('the app left no ' + KEY);
+      try { return JSON.parse(t); } catch (e) { throw new Error('the saved ' + KEY + ' is not JSON (' + e.name + ')'); }
+    };
+    var save = async function () {
+      return ev('(function () { if (!PGRE.store.save) return "no save()"; return String(PGRE.store.save()); })()');
     };
 
     await send('Runtime.enable');
@@ -261,8 +347,7 @@ async function main() {
       ' localStorage.setItem(' + JSON.stringify(KEY) + ', ' + JSON.stringify(text) + ');' +
       ' sessionStorage.setItem("__lsCheckSeeded", "1"); })();' });
     await send('Page.navigate', { url: 'file://' + path.join(ROOT, 'index.html') });
-    await waitFor('!!(window.PGRE && PGRE.store && PGRE.store.state && document.querySelector("#view") &&' +
-      ' document.querySelector("#view").innerText.trim().length)', 'the app to start');
+    await waitFor(started, 'the app to start');
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: seed.identifier });
 
     console.log('Code: ' + ROOT);
@@ -280,17 +365,37 @@ async function main() {
     }
     await ev('location.hash = "#/"; true');
     await sleep(500);
-    var saved = await ev('(function () { if (!PGRE.store.save) return "no save()"; PGRE.store.save(); return "saved"; })()');
+    var saved1 = await save();
     await sleep(300);
-    var afterText = await ev('localStorage.getItem(' + JSON.stringify(KEY) + ')');
-    if (typeof afterText !== 'string') throw new Error('the app left no ' + KEY);
-    var after = JSON.parse(afterText);
+    // The state in memory: a save that writes nothing would hide a loss here.
+    var memory = JSON.parse(await ev('JSON.stringify(PGRE.store.state)'));
+    var first = await stored();
+    // Reload: the app must read what it wrote. The seed is gone, and the
+    // session flag stops it in any case.
+    await ev('window.__lsCheckOld = true; true');
+    await send('Page.reload', { ignoreCache: true });
+    await waitFor('!window.__lsCheckOld && ' + started, 'the app to start again');
+    await sleep(700);
+    var saved2 = await save();
+    await sleep(300);
+    var after = await stored();
 
     console.log('');
-    console.log('Data (' + saved + '):');
+    console.log('Saves: ' + saved1 + ', ' + saved2 + '. Write counter: copy ' + before._rev + ', first save ' +
+      first._rev + ', after the reload ' + after._rev + '.');
+    if (!(typeof before._rev !== 'number' || (first._rev > before._rev && after._rev > first._rev))) {
+      console.log('  <- a save did not reach storage');
+      failed = true;
+    }
+    console.log('');
+    console.log('Data after the reload and the second save:');
     var cmp = compare(before, after);
     cmp.lines.forEach(function (l) { console.log(l); });
-    if (cmp.drops.length) failed = true;
+    if (cmp.failures.length) failed = true;
+    var mem = compare(before, memory);
+    console.log('');
+    console.log('In memory before the reload: ' + (mem.failures.length ? 'lost or changed: ' + mem.failures.join(', ') : 'nothing lost'));
+    if (mem.failures.length) failed = true;
 
     console.log('');
     var checks = await ev('(function () { if (!PGRE.syncMerge || !PGRE.syncMerge.check) return null;' +
@@ -300,7 +405,8 @@ async function main() {
       var fresh = checks.after.filter(function (x) { return checks.copy.indexOf(x) === -1; });
       console.log('Data check: ' + checks.copy.length + ' problem(s) in the copy, ' + checks.after.length +
         ' after, ' + fresh.length + ' new.');
-      checks.after.slice(0, 20).forEach(function (x) { console.log('  ' + String(x).slice(0, 200)); });
+      // Field paths such as "settings, field x", not values.
+      checks.after.slice(0, 20).forEach(function (x) { console.log('  ' + String(x).slice(0, 120)); });
       if (fresh.length) failed = true;
     }
 
@@ -310,18 +416,17 @@ async function main() {
     if (errors.length) failed = true;
     console.log('Warnings: ' + warnings.length);
     warnings.forEach(function (w) { console.log('  ' + w); });
-    console.log('Messages the app showed: ' + shown.size);
-    shown.forEach(function (t) { console.log('  ' + t); });
+    console.log('Messages the app showed at once (most): ' + shown);
     console.log('Requests to the Mac helpers (4789, 4790): ' + helper.sent + ' sent and blocked, ' + helper.answered + ' answered.');
     if (helper.answered) failed = true;
-    console.log('Other web hosts asked: ' + (hosts.size ? Array.from(hosts).sort().join(', ') : 'none'));
+    console.log('Other web requests: ' + (hosts.size ? Array.from(hosts).sort().join(', ') + '   <- none expected' : 'none'));
+    if (hosts.size) failed = true;
   } catch (e) {
     failed = true;
     console.log('FAILED: ' + e.message);
   } finally {
+    await end();   // Chrome stops before the connection closes
     try { if (ws) ws.close(); } catch (e) {}
-    await stopChrome(chrome);
-    if (!(await removeProfile(profile))) console.log('Could not delete the profile ' + profile);
   }
   console.log('');
   console.log(failed ? 'RESULT: FAILED' : 'RESULT: OK');

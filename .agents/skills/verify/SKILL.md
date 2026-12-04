@@ -59,8 +59,9 @@ suffices. Keep its one connection open until Chrome quits.
   which agents read as the user's real study status. One load from a test profile
   therefore overwrites the real status with an empty or fixture summary. Port
   4790 is the Mac's disk backup helper (`tools/pgre-backup-helper.py`):
-  `js/backup.js` sends each saved state there from `file://` and `localhost`
-  (`PGRE.localHelperAvailable` in `js/status.js`). Every automated session that
+  once a backup token is set, `js/backup.js` sends saved states there from
+  `file://` and `localhost` (`PGRE.localHelperAvailable` in `js/status.js`); a
+  new profile has no token and sends nothing. Every automated session that
   loads `index.html` needs one of two guards, against both ports:
   - Raw CDP: the three calls in the launch recipe. Reference:
     `tools/test-pack-launch-chrome.js`, `tools/test-intensity-chrome.js`. The
