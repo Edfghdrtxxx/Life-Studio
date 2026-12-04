@@ -146,7 +146,7 @@ function studiedOn(st, now) {
   return isFinite(t) && studyDay(t) === now;
 }
 /* Streak records change only when the user studies (js/store.js touchDay,
-   js/formula-checkin.js), and only to the current day. `best` must not drop;
+   js/formula-checkin.js), and never past the current day. `best` must not drop;
    `current` may drop only when `lastDay` moved to a later date that is not
    the next day. */
 function streakOk(a, b, now) {
@@ -158,11 +158,16 @@ function streakOk(a, b, now) {
   if (bl === dayAfter(al)) return keeps(cur, b.current);
   return bl > al;
 }
-// `today` may start anew only with a later date, and not after the current day.
-function todayOk(a, b, now) {
+// This computer's calendar day: the app's `today` follows it (js/store.js today, rollDay).
+function calendarDay(now) {
+  var d = new Date(now || Date.now());
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+// `today` may start anew only with a later date, and not after the calendar day.
+function todayOk(a, b, cal) {
   var da = isObj(a) ? a.date : null, db = isObj(b) ? b.date : null;
   if (da === db) return keeps(a, b);
-  return isDay(db) && db <= now && (!isDay(da) || db > da);
+  return isDay(db) && db <= cal && (!isDay(da) || db > da);
 }
 /* Today's card batch (js/srs.js _reconcileFormulaDay, autoFillFormulaDay):
    the app carries it over from day to day and adds cards to it. It drops a
@@ -175,10 +180,15 @@ function batchOk(a, b, after, now) {
   if (!isObj(b) || (b.date !== a.date && b.date !== now)) return false;
   var susp = isObj(after.formulaSuspended) ? after.formulaSuspended : {};
   var tomb = isObj(after.tombstones) && isObj(after.tombstones.userCards) ? after.tombstones.userCards : {};
+  var user = isObj(after.userCards) ? after.userCards : {};
   var cards = isObj(after.cards) ? after.cards : {};
   var have = new Set([].concat(b.reviewIds || [], b.newIds || [], b.softIds || []));
+  // A user card edited after its deletion record is added again (js/srs.js liveUserCard).
+  function deleted(id) {
+    return has(tomb, id) && !(isObj(user[id]) && String(user[id].updatedAt || '') > String(tomb[id]));
+  }
   function mayGo(id, soft) {
-    if ((has(susp, id) && susp[id]) || has(tomb, id)) return true;
+    if ((has(susp, id) && susp[id]) || deleted(id)) return true;
     var st = has(cards, id) && isObj(cards[id]) ? cards[id] : null;
     if (!st) return false;
     if (studiedOn(st, now)) return soft;
@@ -201,11 +211,15 @@ function focusOk(a, b, before) {
   if (same(a, rest)) return true;
   return added === 1 && b.length === 300 && same(a.slice(1), rest);
 }
-/* A timer left running in the copy keeps its start, or the app stops it at
-   start (js/timer.js boot, 4 h cap) and logs it as a focus session. */
+/* A timer left running in the copy keeps its start, goal and credited time,
+   or the app stops it at start (js/timer.js boot, 4 h cap) and logs it as a
+   focus session. */
 function timerOk(a, b, after) {
   if (!isObj(a) || !a.on) return true;
-  if (isObj(b) && b.on && b.startedAt === a.startedAt) return true;
+  if (isObj(b) && b.on && b.startedAt === a.startedAt) {
+    return same(a.goalMin, b.goalMin) && keeps(Number(a.pausedMs) || 0, Number(b.pausedMs) || 0) &&
+      keeps(Number(a.lastCredit) || 0, Number(b.lastCredit) || 0);
+  }
   var start = iso(a.startedAt), list = Array.isArray(after.focusSessions) ? after.focusSessions : [];
   return !!start && list.some(function (s) { return isObj(s) && s.startedAt === start; });
 }
@@ -215,9 +229,8 @@ function timerOk(a, b, after) {
 function studyOk(a, b, now) {
   if (!isObj(a) || a.date !== now || !Array.isArray(a.queueIds) || !a.queueIds.length) return true;
   function n(v) { return Number(v) || 0; }
-  function len(v) { return Array.isArray(v) ? v.length : 0; }
   return isObj(b) && b.id === a.id && n(b.done) >= n(a.done) &&
-    n(b.pressCount) >= n(a.pressCount) && len(b.history) >= len(a.history);
+    n(b.pressCount) >= n(a.pressCount) && keeps(Array.isArray(a.history) ? a.history : [], b.history);
 }
 /* Review rows: none may go, and `prev` (what Undo restores, null for a first
    grade) may go only where the app's slimReviewLog drops it (js/srs.js): a
@@ -253,9 +266,11 @@ function reviewsOk(a, b, after, now) {
 
 /* Compares two states. Returns { lines, failures }: report lines with no text
    of the data, and the keys whose change is not allowed (see DAY, BEST, GROW).
-   opts.now: the app's study day during the run (default: this computer's). */
+   opts.now: the study day of the run, opts.cal: its calendar day (defaults:
+   this computer's). */
 function compare(before, after, opts) {
   var lines = [], failures = [], now = (opts && opts.now) || studyDay();
+  var cal = (opts && opts.cal) || calendarDay();
   function pad(s, n) { s = String(s); return s + ' '.repeat(Math.max(1, n - s.length)); }
   function entries(k, a, b) {   // added, removed and changed entries of a map or list
     if (!isObj(a) || !isObj(b)) return '';
@@ -285,9 +300,10 @@ function compare(before, after, opts) {
     else if (DAY.indexOf(k) !== -1) verdict = 'session state';
     else if (k === 'timer') verdict = timerOk(a, b, after) ? 'session state; a running timer kept or logged' : null;
     else if (k === 'formulaStudy') verdict = studyOk(a, b, now) ? 'session state; no Recall session of today lost' : null;
-    else if (k === 'today') verdict = todayOk(a, b, now) ? 'new day, or only grew' : null;
+    else if (k === 'today') verdict = todayOk(a, b, cal) ? 'new day, or only grew' : null;
     else if (k === 'formulaDay') verdict = batchOk(a, b, after, now) ? 'cards added, or dropped as the app drops them' : null;
-    else if (BEST.indexOf(k) !== -1) verdict = streakOk(a, b, now) ? 'best kept, current follows the day' : null;
+    // The calendar day is the later bound: touchDay uses it, the study day lags it by up to 3 h.
+    else if (BEST.indexOf(k) !== -1) verdict = streakOk(a, b, cal) ? 'best kept, current follows the day' : null;
     else if (k === 'focusSessions') verdict = focusOk(a, b, before) ? 'the running timer logged' : null;
     else if (GROW.indexOf(k) !== -1) verdict = keeps(a, b) ? 'only grew' : null;
     else if (k === 'cardReviews' && Array.isArray(a) && Array.isArray(b)) {
@@ -353,7 +369,8 @@ async function removeProfile(dir) {
 /* A run killed with SIGKILL leaves its Chrome and its profile. A folder is
    left alone only while the process it names is this script, still running
    (a process id can be reused, by another program or after a restart); else
-   stop the Chrome that uses the folder and delete it. A folder of an older
+   stop the Chrome that uses the folder and delete it. When `ps` cannot tell,
+   the folder stays and counts as left. A folder of an older
    version of this script names no run: delete it when no process uses it.
    Returns how many such folders stay on disk. */
 async function sweepStale() {
@@ -364,9 +381,14 @@ async function sweepStale() {
     if (!m) continue;
     var p = path.join(dir, names[i]);
     if (m[1]) {
-      var cmd = '';
-      try { cmd = execFileSync('ps', ['-p', m[1], '-o', 'command='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { /* no such process */ }
-      if (Number(m[1]) !== process.pid && cmd.indexOf('check-real-data-chrome') !== -1) continue;
+      var alive = Number(m[1]) !== process.pid;
+      try { process.kill(Number(m[1]), 0); } catch (e) { if (e.code === 'ESRCH') alive = false; }
+      if (alive) {
+        var cmd = null;
+        try { cmd = execFileSync('ps', ['-p', m[1], '-o', 'command='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { /* cannot tell */ }
+        if (cmd === null) { left++; console.log('Cannot tell whether the old profile ' + p + ' is in use; left alone.'); continue; }
+        if (/^\S*node\S*\s.*check-real-data-chrome\.js/.test(cmd.trim())) continue;   // a run still going
+      }
       try { execFileSync('pkill', ['-f', rx(p)], { stdio: 'ignore' }); } catch (e) { /* nothing running */ }
     } else if (inUse(p)) continue;
     if (await removeProfile(p)) console.log('Removed a profile left by a run that was killed.');
