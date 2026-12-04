@@ -13,19 +13,23 @@
    and loads, with sync off. The profile is not connected to sync, so it does
    not test sync; changes to sync still need the sync tests.
 
-   Every top-level key must stay as it was, except the current day and
-   session, records whose `best` must not go down, and logs that may only grow
-   (see the lists below). Any other change fails the run: when a new version
-   changes stored data on purpose, read the lines marked "<-".
+   Every top-level key must stay as it was, except session state, `today` and
+   today's card batch on a new study day (on the same day they may only grow),
+   streak records whose `best` does not go down, logs that may only grow, and
+   `prev` on the old review rows that the app slims (see the lists below). Any
+   other change fails the run: when a new version changes stored data on
+   purpose, read the lines marked "<-".
 
    Privacy: prints counts, numbers, key names and code locations only, never
-   text from the copy or from the page. The copy must not lie inside this
-   checkout (the repository is public).
+   text from the copy or from the page. The copy must not lie inside a git
+   work tree (this repository is public).
 
    Safety: the profile is new and is deleted at the end, also when the run is
-   stopped. Chrome runs behind a proxy that does not exist, so no web request
-   leaves it, the Mac's helpers on 4789 and 4790 included; those two and
-   GitHub are also blocked through the debugging connection.
+   stopped or fails; after a SIGKILL, the next run deletes it. A profile that
+   cannot be deleted fails the run. Chrome runs behind a proxy that does not
+   exist, so no web request leaves it, the Mac's helpers on 4789 and 4790
+   included; those two and GitHub are also blocked through the debugging
+   connection.
 
    Run: node tools/check-real-data-chrome.js <copy.json>
    The copy is the raw text of localStorage['pgre-state-v1'], or JSON that
@@ -34,7 +38,7 @@
    Exit 0: nothing lost or changed outside the allowed keys, the app saved,
    no page error, no web request, and the data check found nothing new.
    Exit 1: one of those failed, or the run did not finish. Exit 2: no Chrome,
-   or the copy cannot be read or lies inside this checkout. */
+   or the copy cannot be read or lies inside a git work tree. */
 'use strict';
 
 var fs = require('fs');
@@ -49,18 +53,21 @@ var HELPERS = ['*://127.0.0.1:4789/*', '*://localhost:4789/*',
                '*://127.0.0.1:4790/*', '*://localhost:4790/*'];
 var BLOCKED = HELPERS.concat(['*://api.github.com/*', '*://github.com/*',
   '*://*.github.io/*', '*://*.githubusercontent.com/*']);
-var ROUTES = ['#/', '#/formulas', '#/history', '#/mistakes', '#/plan', '#/analytics',
-  '#/study-time', '#/achievements', '#/settings'];
+var ROUTES = ['#/', '#/formulas', '#/subject/physics', '#/history', '#/mistakes', '#/plan',
+  '#/exam', '#/build', '#/notes', '#/concepts', '#/search', '#/library', '#/analytics',
+  '#/study-time', '#/focus', '#/achievements', '#/settings'];
 // How a top-level key may change in a run that loses nothing. Any other
 // change fails, and so does a key that goes missing: a false failure costs a
 // look, a false OK costs data.
-// The current day and session: the app's start or a new study day rebuilds them.
-var DAY = ['_rev', 'today', 'formulaStudy', 'formulaStudyEnd', 'formulaDay', 'timer',
-  'lastFormulaReceipt', 'lastAgentReceipt'];
-// Records whose `best` must not go down; their other fields follow the day.
+// Session state that the app's start may end or rebuild.
+var DAY = ['_rev', 'formulaStudy', 'formulaStudyEnd', 'timer'];
+// `today` and `formulaDay` (today's card batch) start anew on a new study
+// day; on the same day they may only grow. See dayOk().
+// Streak records: `best` must not go down, and `current` only moves with a later `lastDay`.
 var BEST = ['streak', 'formulaCheckIn'];
 // Logs that may only grow: every entry stays, and no number in it goes down.
-var GROW = ['studyLog', 'migrations'];
+// A focus timer left running in the copy adds its time at start (js/timer.js).
+var GROW = ['studyLog', 'migrations', 'timerStats', 'focusSessions', 'daysActive'];
 // Records whose entry names are field names, so the report may list them.
 var FIELDS = ['settings', 'today', 'streak', 'formulaCheckIn', 'timer', 'timerStats', 'topics',
   'flags', 'migrations', 'formulaDay', 'formulaStudy', 'formulaStudyEnd', '_sync'];
@@ -100,6 +107,49 @@ function keeps(a, b) {
   if (isObj(a)) return isObj(b) && Object.keys(a).every(function (k) { return k in b && keeps(a[k], b[k]); });
   return a === b;
 }
+function isDay(s) { return typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s); }
+function dayBefore(s) {
+  if (!isDay(s)) return null;
+  var d = new Date(s + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+function streakOk(a, b) {
+  if (!isObj(a) || !isObj(b)) return false;
+  if (!keeps(typeof a.best === 'number' ? a.best : 0, b.best)) return false;
+  var al = a.lastDay || '', bl = b.lastDay || '';
+  return bl > al || (bl === al && keeps(typeof a.current === 'number' ? a.current : 0, b.current));
+}
+// `today` and today's card batch: free on a new study day, only growth on the same day.
+function dayOk(k, a, b, before, after) {
+  var da = isObj(before.today) ? before.today.date : null, db = isObj(after.today) ? after.today.date : null;
+  if (k === 'today') return da !== db || keeps(a, b);
+  if (!isObj(a) || (isObj(b) && a.date !== b.date)) return true;
+  if (!isObj(b)) return false;
+  var have = new Set([].concat(b.reviewIds || [], b.newIds || [], b.softIds || []));
+  return [].concat(a.reviewIds || [], a.newIds || [], a.softIds || []).every(function (id) { return have.has(id); });
+}
+/* Review rows: none may go, and `prev` (what Undo restores) may go only where
+   the app's slimReviewLog drops it (js/srs.js): a row dated before yesterday
+   that is not the card's last row nor the review its card names. */
+function reviewsOk(a, b, after) {
+  var at = new Map(), last = {}, since = dayBefore(isObj(after.today) && after.today.date);
+  var cards = isObj(after.cards) ? after.cards : {};
+  b.forEach(function (r, i) { var key = rowKey(r); if (!at.has(key)) at.set(key, i); if (isObj(r)) last[String(r.id)] = i; });
+  var lost = 0, prevLost = 0;
+  a.forEach(function (r) {
+    var i = at.get(rowKey(r));
+    if (i === undefined) { lost++; return; }
+    if (!isObj(r) || !r.prev) return;
+    var s = b[i];
+    if (isObj(s) && s.prev) { if (!same(s.prev, r.prev)) prevLost++; return; }
+    var card = isObj(cards[r.id]) ? cards[r.id] : null;
+    var slim = since && typeof r.d === 'string' && r.d < since && last[String(r.id)] !== i &&
+      !(card && r.op && card.lastReviewOpId === r.op);
+    if (!slim) prevLost++;
+  });
+  return { lost: lost, prevLost: prevLost };
+}
 
 /* Compares two states. Returns { lines, failures }: report lines with no text
    of the data, and the keys whose change is not allowed (see DAY, BEST, GROW). */
@@ -131,17 +181,14 @@ function compare(before, after) {
       // save() drops a sync record that no sync setting of this browser owns (js/store.js).
       verdict = 'expected: this profile is not connected to sync';
     } else if (!(k in after)) verdict = null;
-    else if (DAY.indexOf(k) !== -1) verdict = 'current day or session';
-    else if (BEST.indexOf(k) !== -1) {
-      verdict = isObj(a) && isObj(b) && keeps(a.best === undefined ? 0 : a.best, b.best === undefined ? 0 : b.best) ? 'best kept' : null;
-    } else if (GROW.indexOf(k) !== -1) verdict = keeps(a, b) ? 'only grew' : null;
+    else if (DAY.indexOf(k) !== -1) verdict = 'session state';
+    else if (k === 'today' || k === 'formulaDay') verdict = dayOk(k, a, b, before, after) ? 'new day, or only grew' : null;
+    else if (BEST.indexOf(k) !== -1) verdict = streakOk(a, b) ? 'best kept, current follows the day' : null;
+    else if (GROW.indexOf(k) !== -1) verdict = keeps(a, b) ? 'only grew' : null;
     else if (k === 'cardReviews' && Array.isArray(a) && Array.isArray(b)) {
-      var kept = new Set(b.map(rowKey));
-      var lost = a.filter(function (r) { return !kept.has(rowKey(r)); }).length;
-      var prevA = a.filter(function (r) { return isObj(r) && r.prev; }).length;
-      var prevB = b.filter(function (r) { return isObj(r) && r.prev; }).length;
-      line += '   (rows lost ' + lost + ', rows with prev ' + prevA + ' -> ' + prevB + ')';
-      verdict = lost ? null : 'no row lost';
+      var rv = reviewsOk(a, b, after);
+      line += '   (rows lost ' + rv.lost + ', prev lost where Undo needs it ' + rv.prevLost + ')';
+      verdict = rv.lost || rv.prevLost ? null : 'no row lost; prev gone only on old rows';
     } else verdict = null;
     if (Array.isArray(a) && Array.isArray(b) && k !== 'cardReviews') {
       var have = new Set(b.map(canon));
@@ -152,7 +199,7 @@ function compare(before, after) {
     lines.push(line);
   });
   var da = isObj(before.today) ? before.today.date : null, db = isObj(after.today) ? after.today.date : null;
-  if (da && db && da !== db) {
+  if (isDay(da) && isDay(db) && da !== db) {   // dates only, never other text
     lines.push('The copy is from the study day ' + da + ' and the app started ' + db + ': the current day,');
     lines.push('the current streak and a Recall session left open can change for that reason.');
   }
@@ -203,6 +250,20 @@ async function removeProfile(dir) {
   }
   return !fs.existsSync(dir);
 }
+/* A run killed with SIGKILL leaves its Chrome and its profile. When the run
+   that a folder names is gone, stop the Chrome that uses the folder and delete it. */
+async function sweepStale() {
+  var dir = os.tmpdir(), names = [];
+  try { names = fs.readdirSync(dir); } catch (e) { return; }
+  for (var i = 0; i < names.length; i++) {
+    var m = /^ls-real-data-(\d+)-/.exec(names[i]);
+    if (!m) continue;
+    try { process.kill(Number(m[1]), 0); continue; } catch (e) { if (e.code !== 'ESRCH') continue; }
+    var p = path.join(dir, names[i]);
+    try { execFileSync('pkill', ['-f', p], { stdio: 'ignore' }); } catch (e) { /* nothing running */ }
+    console.log((await removeProfile(p)) ? 'Removed a profile left by a run that was killed.' : 'Could not delete the old profile ' + p);
+  }
+}
 function isHelper(u) { return /^https?:\/\/(127\.0\.0\.1|localhost):(4789|4790)\//.test(String(u)); }
 // Where a message came from, never what it says: the text may quote the data.
 function where(d) {
@@ -217,9 +278,13 @@ async function main() {
   var file = process.argv[2];
   if (!file) { console.error('Usage: node tools/check-real-data-chrome.js <copy.json>'); process.exit(2); }
   try { file = fs.realpathSync(path.resolve(file)); } catch (e) { console.error('The copy cannot be read (' + (e.code || e.name) + ').'); process.exit(2); }
-  if (file.startsWith(fs.realpathSync(ROOT) + path.sep)) {
-    console.error('The copy lies inside this checkout, and the repository is public. Keep it outside, for example in your own backups folder.');
-    process.exit(2);
+  // Inside any git work tree (this public checkout, the live folder, a vault) it could be committed.
+  for (var d = path.dirname(file); ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, '.git'))) {
+      console.error('The copy lies inside a git work tree (' + d + '), where it could be committed. Keep it outside, for example in your own backups folder.');
+      process.exit(2);
+    }
+    if (path.dirname(d) === d) break;
   }
   var before;
   // The error's name only: a parse error quotes text around the fault.
@@ -231,7 +296,9 @@ async function main() {
   }
   var text = JSON.stringify(before);
   var cdpPort = await freePort();
-  var profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ls-real-data-'));
+  await sweepStale();
+  // The folder names this run's process id, so a later run can clean up after a SIGKILL.
+  var profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ls-real-data-' + process.pid + '-'));
   // A proxy that does not exist, loopback included: no web request leaves this
   // Chrome, also after the debugging connection ends.
   var chrome = spawn(chromeBin, ['--headless=new', '--remote-debugging-port=' + cdpPort,
@@ -239,11 +306,11 @@ async function main() {
     '--proxy-server=http://127.0.0.1:9', '--proxy-bypass-list=<-loopback>',
     '--disable-background-networking', '--disable-component-update',
     '--window-size=1280,900', 'about:blank'], { stdio: 'ignore' });
-  var ending = null;
+  var ending = null, profileLeft = false;
   function end() {   // stop Chrome, then delete the profile; every caller waits for the same run
     if (!ending) ending = (async function () {
       await stopChrome(chrome);
-      if (!(await removeProfile(profile))) console.log('Could not delete the profile ' + profile);
+      if (!(await removeProfile(profile))) { profileLeft = true; console.log('Could not delete the profile ' + profile); }
     })();
     return ending;
   }
@@ -253,7 +320,16 @@ async function main() {
       end().then(function () { process.exit(1); });
     });
   });
-  var errors = [], warnings = [], helper = { sent: 0, answered: 0 }, hosts = new Set(), shown = 0;
+  ['uncaughtException', 'unhandledRejection'].forEach(function (ev) {
+    process.on(ev, function (e) {
+      console.log('Stopped by an error in this script (' + ((e && e.name) || ev) + ').');
+      end().then(function () { process.exit(1); });
+    });
+  });
+  // A reader that stops early (`| head`) must not crash the clean-up.
+  process.stdout.on('error', function () {});
+  process.stderr.on('error', function () {});
+  var errors = [], warnings = [], helper = { sent: 0, answered: 0 }, others = 0, shown = 0;
   var ws = null, failed = false, pending = new Map(), dead = null;
   function dropAll(why) {   // a closed connection or a dead Chrome settles every waiting command
     dead = dead || why;
@@ -287,7 +363,7 @@ async function main() {
       if (msg.method === 'Network.requestWillBeSent') {
         var u = p.request.url;
         if (isHelper(u)) helper.sent++;
-        else if (/^https?:/.test(u)) { try { hosts.add(new URL(u).host); } catch (e) {} }
+        else if (/^(https?|wss?):/.test(u)) others++;   // a count: a host can come from a card or a note
       }
       if (msg.method === 'Network.responseReceived' && isHelper(p.response.url)) helper.answered++;
       if (msg.id && pending.has(msg.id)) {
@@ -383,8 +459,9 @@ async function main() {
     console.log('');
     console.log('Saves: ' + saved1 + ', ' + saved2 + '. Write counter: copy ' + before._rev + ', first save ' +
       first._rev + ', after the reload ' + after._rev + '.');
-    if (!(typeof before._rev !== 'number' || (first._rev > before._rev && after._rev > first._rev))) {
-      console.log('  <- a save did not reach storage');
+    if (saved1 !== 'true' || saved2 !== 'true' || typeof before._rev !== 'number' ||
+        !(first._rev > before._rev && after._rev > first._rev)) {
+      console.log('  <- a save was refused or did not reach storage, or the copy has no write counter');
       failed = true;
     }
     console.log('');
@@ -405,8 +482,10 @@ async function main() {
       var fresh = checks.after.filter(function (x) { return checks.copy.indexOf(x) === -1; });
       console.log('Data check: ' + checks.copy.length + ' problem(s) in the copy, ' + checks.after.length +
         ' after, ' + fresh.length + ' new.');
-      // Field paths such as "settings, field x", not values.
-      checks.after.slice(0, 20).forEach(function (x) { console.log('  ' + String(x).slice(0, 120)); });
+      // Field paths such as "settings, field x"; entry names in data maps are ids, left out.
+      checks.after.slice(0, 20).forEach(function (x) {
+        console.log('  ' + String(x).replace(/entry "(?:[^"\\]|\\.)*"/g, 'entry').slice(0, 120));
+      });
       if (fresh.length) failed = true;
     }
 
@@ -419,8 +498,8 @@ async function main() {
     console.log('Messages the app showed at once (most): ' + shown);
     console.log('Requests to the Mac helpers (4789, 4790): ' + helper.sent + ' sent and blocked, ' + helper.answered + ' answered.');
     if (helper.answered) failed = true;
-    console.log('Other web requests: ' + (hosts.size ? Array.from(hosts).sort().join(', ') + '   <- none expected' : 'none'));
-    if (hosts.size) failed = true;
+    console.log('Other web requests: ' + others + (others ? '   <- none expected' : ''));
+    if (others) failed = true;
   } catch (e) {
     failed = true;
     console.log('FAILED: ' + e.message);
@@ -428,6 +507,7 @@ async function main() {
     await end();   // Chrome stops before the connection closes
     try { if (ws) ws.close(); } catch (e) {}
   }
+  if (profileLeft) failed = true;   // the copy would stay on disk
   console.log('');
   console.log(failed ? 'RESULT: FAILED' : 'RESULT: OK');
   process.exit(failed ? 1 : 0);
