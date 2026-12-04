@@ -230,7 +230,7 @@ function studyOk(a, b, now) {
   if (!isObj(a) || a.date !== now || !Array.isArray(a.queueIds) || !a.queueIds.length) return true;
   function n(v) { return Number(v) || 0; }
   return isObj(b) && b.id === a.id && n(b.done) >= n(a.done) &&
-    n(b.pressCount) >= n(a.pressCount) && keeps(Array.isArray(a.history) ? a.history : [], b.history);
+    n(b.pressCount) >= n(a.pressCount) && keeps(Array.isArray(a.history) ? a.history : [], Array.isArray(b.history) ? b.history : []);
 }
 /* Review rows: none may go, and `prev` (what Undo restores, null for a first
    grade) may go only where the app's slimReviewLog drops it (js/srs.js): a
@@ -387,7 +387,7 @@ async function sweepStale() {
         var cmd = null;
         try { cmd = execFileSync('ps', ['-p', m[1], '-o', 'command='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { /* cannot tell */ }
         if (cmd === null) { left++; console.log('Cannot tell whether the old profile ' + p + ' is in use; left alone.'); continue; }
-        if (/^\S*node\S*\s.*check-real-data-chrome\.js/.test(cmd.trim())) continue;   // a run still going
+        if (/\bnode\b.*check-real-data-chrome\.js/.test(cmd)) continue;   // a run still going
       }
       try { execFileSync('pkill', ['-f', rx(p)], { stdio: 'ignore' }); } catch (e) { /* nothing running */ }
     } else if (inUse(p)) continue;
