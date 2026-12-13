@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Hostile synced data. Anyone who holds the pairing code can write a state that
+/* Hostile synced data. Anyone who can write to the repository can write a state that
    every paired device pulls and shows. This test plays that person:
 
    - device 1 (file://) holds a made-up state whose every text field the app

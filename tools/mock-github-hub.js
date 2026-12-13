@@ -2,6 +2,7 @@
 /* A stand-in for the part of GitHub's REST interface that js/sync.js uses, for
    tests. It listens on 127.0.0.1 only and never talks to GitHub.
 
+     GET    /repos/{o}/{r}                                 only name and private
      GET    /repos/{o}/{r}/git/matching-refs/heads/v/      list, ETag, pages
      GET    /repos/{o}/{r}/contents/state.json?ref={sha}   raw bytes (state.b64: a sealed version)
      POST   /repos/{o}/{r}/git/blobs | trees | commits | refs
@@ -43,6 +44,7 @@ function createMockHub(opts) {
     empty: !!opts.empty,          // a repository without any commit: 409 everywhere
     conflictStatus: 422,          // what creating an existing ref answers (422 or 409)
     readOnly: false,              // the token may not write: 403
+    private: true,                // the repository is private
     blobs: new Map(), trees: new Map(), commits: new Map(), refs: new Map(),
     requests: [],                 // every request, in order
     faults: [],
@@ -131,6 +133,7 @@ function createMockHub(opts) {
     if (req.headers.authorization !== 'Bearer ' + hub.token) {
       return json(res, rec, 401, { message: 'Bad credentials' });
     }
+    if (url.pathname === root && req.method === 'GET') return json(res, rec, 200, { name: hub.repo, private: hub.private });
     if (url.pathname.indexOf(root + '/') !== 0) return json(res, rec, 404, { message: 'Not Found' });
     var path = url.pathname.slice(root.length);
     if (hub.empty) return json(res, rec, 409, { message: 'Git Repository is empty.' });

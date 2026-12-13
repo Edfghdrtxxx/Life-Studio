@@ -1643,6 +1643,32 @@ test('damaged and replayed plain files are refused and change nothing', async fu
   await P.close();
 });
 
+test('nothing is sent to a public repository', async function () {
+  var hub = createMockHub();
+  await hub.listen();
+  hub.private = false;
+  var A = await device(1, hub, { seed: richState() }), a = await A.open();
+  await connectFirst(a, hub);
+  await a.click('[data-sync="seed"]');
+  await a.until('PGRE.sync.status().error === "public"', 'the first push to be refused');
+  eq('the first push: nothing was sent', hub.writes(), 0);
+  await a.until('/repository is public/.test(document.querySelector("#sync-card").textContent)', 'the reason in Settings');
+  hub.private = true;
+  eq('private now: Sync now sends', await a.sync(), 'ok');
+  eq('version 1 is there', hub.versions(), [1]);
+  // Made public later, between two pushes of the same page.
+  hub.private = false;
+  await a.ev(ACT.answer('q0', true));
+  var writes = hub.writes(), r = await a.sync();
+  check('made public later: refused in plain words', /repository is public/.test(r) && /Nothing was sent/.test(r), r);
+  eq('made public later: nothing was sent', hub.writes(), writes);
+  hub.private = true;
+  eq('private again: it goes out', await a.sync(), 'ok');
+  eq('with the answer', (await openVersion(hub, '', 2)).state.attempts.length, 41);
+  await A.close();
+  await hub.close();
+});
+
 test('sealed versions of a build before format 2 still load: join, round, pairing code; what goes out is plain', async function () {
   var P = await pair({ only1: true });
   var env = await openVersion(P.hub, P.code, 1);

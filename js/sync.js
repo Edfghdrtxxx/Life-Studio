@@ -8,7 +8,9 @@
    A version of a build before format 2 holds state.b64 instead (gzip, then
    AES-256-GCM with a key only the paired devices have). It is still read, never
    written. The name differs on purpose: a build that knows only state.b64 finds
-   no file in a plain version, so it waits, sends nothing and offers no way out.
+   no file in a newest version that is plain, so it waits, sends nothing and
+   offers no way out. (A device that agreed on a plain version and then goes
+   back to such a build sends sealed versions again; they are read.)
 
    The merge itself is js/sync-merge.js. What this device last agreed on with
    the hub is store.state._sync, inside the state, so that the study data and
@@ -39,7 +41,7 @@ PGRE.sync = (function () {
 
   // Milliseconds. A test sets window.__LS_SYNC_TIMING before the scripts load.
   var T = { debounce: 20000, maxWait: 120000, minPush: 60000, hidePush: 10000,
-            poll: 60000, retry: 2000, timeout: 60000, lease: 30000, calm: 600000, update: 45000 };
+            poll: 60000, retry: 2000, timeout: 60000, upload: 180000, lease: 30000, calm: 600000, update: 45000 };
   Object.keys(window.__LS_SYNC_TIMING || {}).forEach(function (k) { T[k] = window.__LS_SYNC_TIMING[k]; });
 
   var cfg;                     // undefined: not read yet; null: not connected
@@ -276,8 +278,8 @@ PGRE.sync = (function () {
      newest three, the newest copy that holds work of this device the hub does
      not have (`own`), and the copy with the most study data (summary: answers
      and reviews, then xp, then the newer), at most five: a run of new starts
-     with little or no data, from another device or from anyone who holds the
-     pairing code, can so never push out the last copy of real data. A copy
+     with little or no data, from another device or from anyone who can
+     write to the repository, can so never push out the last copy of real data. A copy
      equal to the newest one is not stored again. The numbers are in the
      summary, made with the copy, so keeping never reads an old text.
      `mine`: kept as own work whatever ownWork says (see takeOver). */
@@ -401,7 +403,7 @@ PGRE.sync = (function () {
     opts = opts || {};
     var where = opts.where || cfg, token = opts.token || (sec && sec.token);
     var ctl = new AbortController();
-    var alarm = setTimeout(function () { ctl.abort(); }, T.timeout);
+    var alarm = setTimeout(function () { ctl.abort(); }, opts.timeout || T.timeout);
     var headers = { 'Authorization': 'Bearer ' + token, 'X-GitHub-Api-Version': '2022-11-28',
       'Accept': opts.raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json' };
     if (opts.body) headers['Content-Type'] = 'application/json';
@@ -541,7 +543,7 @@ PGRE.sync = (function () {
     }).then(function (env) {
       pulled = { n: version.n, sha: version.sha, env: env };
       if (env.gen > maxGen) maxGen = env.gen;
-      // Only a version that opened counts as seen: a forged one that is taken
+      // Only a version that opened counts as seen: a damaged one that is taken
       // away again must not make every later list look old.
       if (version.n > last().seen) setLast({ seen: version.n });
       return pulled;
@@ -554,13 +556,25 @@ PGRE.sync = (function () {
     });
   }
 
+  /* The file is plain text, so it goes only to a private repository. Asked
+     before every push: a repository can be made public at any time. */
+  function onlyPrivate() {
+    return call('GET', '').then(function (r) {
+      if (!M.isObj(r.data) || typeof r.data.private !== 'boolean') throw odd();
+      if (!r.data.private) {
+        throw stop('public', 'The repository is public: everybody could read your study data there. Nothing was sent. ' +
+          'Make it private on GitHub (Settings of the repository), then press Sync now.');
+      }
+    });
+  }
+
   /* File, tree, commit. Nobody sees them before a branch points to the commit. */
   function upload(bytes) {
     function sha(r) {
       if (r.status !== 201 || !r.data || !/^[0-9a-f]{40,64}$/.test(r.data.sha)) throw odd();
       return r.data.sha;
     }
-    return call('POST', '/git/blobs', { body: { content: toB64(bytes), encoding: 'base64' } }).then(function (r) {
+    return call('POST', '/git/blobs', { timeout: T.upload, body: { content: toB64(bytes), encoding: 'base64' } }).then(function (r) {
       return call('POST', '/git/trees', { body: { tree: [{ path: 'state.json', mode: '100644', type: 'blob', sha: sha(r) }] } });
     }).then(function (r) {
       // A neutral name: without it GitHub writes the account's own into the commit.
@@ -773,7 +787,7 @@ PGRE.sync = (function () {
      And only when this device pushed since it last took the synced data
      (`taken`, set by replaceWith, cleared by accepted): before that, what it
      has of its own is what ownWork finds. The writer of a version marks it
-     `rescue`, and anyone who holds the pairing code can write one. */
+     `rescue`, and anyone who can write to the repository can write one. */
   function takeOver(got, s) {
     if (busyScreen()) { deferred = true; return Promise.resolve(false); }
     var rescued = got.env.rescue === true;
@@ -824,7 +838,7 @@ PGRE.sync = (function () {
     var pending = { op: op, n: at.n + 1, gen: at.gen, sha: '', base: M.extractBase(snap), ops: ops };
     var env = { v: 1, format: M.FORMAT, gen: pending.gen, n: pending.n, lastOps: ops, state: snap };
     if (at.rescue) env.rescue = true;   // see takeOver
-    return upload(utf8(JSON.stringify(env))).then(function (sha) {
+    return onlyPrivate().then(function () { return upload(utf8(JSON.stringify(env))); }).then(function (sha) {
       unchanged(s);
       pending.sha = sha;
       var next = M.clone(meta());
