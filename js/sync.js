@@ -557,13 +557,14 @@ PGRE.sync = (function () {
   }
 
   /* The file is plain text, so it goes only to a private repository. Asked
-     before every push: a repository can be made public at any time. */
+     before every upload, and again before the branch that makes an upload
+     visible: a repository can be made public at any time. */
   function onlyPrivate() {
     return call('GET', '').then(function (r) {
       if (!M.isObj(r.data) || typeof r.data.private !== 'boolean') throw odd();
       if (!r.data.private) {
-        throw stop('public', 'The repository is public: everybody could read your study data there. Nothing was sent. ' +
-          'Make it private on GitHub (Settings of the repository), then press Sync now.');
+        throw stop('public', 'The repository is public: everybody can read the study data that is there already. ' +
+          'No new version was published. Make it private on GitHub (Settings of the repository), then try again.');
       }
     });
   }
@@ -861,7 +862,9 @@ PGRE.sync = (function () {
         else dropped(s);
       });
     }
-    return call('POST', '/git/refs', { body: { ref: 'refs/' + refName(p.n), sha: p.sha }, allow: [404, 409, 422] }).then(function (r) {
+    return onlyPrivate().then(function () {
+      return call('POST', '/git/refs', { body: { ref: 'refs/' + refName(p.n), sha: p.sha }, allow: [404, 409, 422] });
+    }).then(function (r) {
       // Whatever the answer was, only the list tells who made the version, and
       // it can lag behind for a moment.
       function look(left) {

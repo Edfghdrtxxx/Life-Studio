@@ -1660,11 +1660,24 @@ test('nothing is sent to a public repository', async function () {
   hub.private = false;
   await a.ev(ACT.answer('q0', true));
   var writes = hub.writes(), r = await a.sync();
-  check('made public later: refused in plain words', /repository is public/.test(r) && /Nothing was sent/.test(r), r);
+  check('made public later: refused in plain words', /repository is public/.test(r) && /No new version was published/.test(r), r);
   eq('made public later: nothing was sent', hub.writes(), writes);
   hub.private = true;
   eq('private again: it goes out', await a.sync(), 'ok');
   eq('with the answer', (await openVersion(hub, '', 2)).state.attempts.length, 41);
+  // Made public while the upload is under way: the version never gets its branch.
+  await a.ev(ACT.answer('q1', true));
+  hub.fault({ method: 'POST', path: /git\/commits$/, before: function () { hub.private = false; } });
+  r = await a.sync();
+  check('made public during the upload: refused', /repository is public/.test(r), r);
+  eq('made public during the upload: no new version', hub.versions(), [1, 2]);
+  check('the push waits', await a.ev('!!PGRE.store.state._sync.pending'));
+  r = await a.sync();
+  check('the waiting push is refused too', /repository is public/.test(r), r);
+  eq('and still no new version', hub.versions(), [1, 2]);
+  hub.private = true;
+  eq('private again: the waiting push goes out', await a.sync(), 'ok');
+  eq('each answer once', (await openVersion(hub, '', hub.versions().slice(-1)[0])).state.attempts.length, 42);
   await A.close();
   await hub.close();
 });
