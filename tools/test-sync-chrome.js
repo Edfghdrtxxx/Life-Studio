@@ -398,12 +398,17 @@ async function keyOf(code) {
 function aad(n) { return Buffer.from('life-studio-sync:v1:' + n); }
 async function openVersion(hub, code, n) {
   var bytes = hub.bytes(n);
+  if (hub.fileName(n) === 'state.json') return JSON.parse(bytes.toString('utf8'));
   var plain = await webcrypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(0, 12), additionalData: aad(n) }, await keyOf(code), bytes.subarray(12));
   return JSON.parse(zlib.gunzipSync(Buffer.from(plain)).toString());
 }
+/* A version as a device sends it: plain. LS_SEALED=1 makes every forged
+   version a sealed one, as builds before format 2 wrote them, so that the
+   whole suite also reads those. */
 async function forge(code, n, text) {
-  return sealRaw(code, n, zlib.gzipSync(text));
+  return process.env.LS_SEALED ? forgeSealed(code, n, text) : Object.assign(Buffer.from(text), { plain: true });
 }
+async function forgeSealed(code, n, text) { return sealRaw(code, n, zlib.gzipSync(text)); }
 /* Any bytes, sealed with the key of the pairing: unpacked or not. `binding`
    stands for a build that binds the version number another way. */
 async function sealRaw(code, n, bytes, binding) {
@@ -1586,18 +1591,20 @@ test('safety copies: four rescue starts in a row, with no push of this device be
   await P.close();
 });
 
-test('tampered, replayed and foreign files are refused and change nothing', async function () {
+test('tampered, replayed and foreign sealed files are refused and change nothing', async function () {
   var P = await pair();
   await P.b.ev(ACT.answer('q0', true));
   await ok(P.b);
   await P.a.sync();
-  var before = canon(await P.a.disk()), v1 = P.hub.bytes(1), v2 = P.hub.bytes(2), writes;
+  var before = canon(await P.a.disk()), writes;
+  var v1 = await forgeSealed(P.code, 1, JSON.stringify(await openVersion(P.hub, P.code, 1)));
+  var v2 = await forgeSealed(P.code, 2, JSON.stringify(await openVersion(P.hub, P.code, 2)));
   var bad = Buffer.from(v2);
   bad[40] ^= 1;
   var otherKey = 'LS1.' + Buffer.from(JSON.stringify(['o', 'r', 't', Buffer.alloc(32, 7).toString('base64url')])).toString('base64url') + '.xxxxxx';
   var tries = [['one bit changed', bad], ['an old file under a new number', v2], ['the first file under a new number', v1],
     ['cut short', v2.subarray(0, 20)], ['empty', Buffer.alloc(0)], ['noise', Buffer.alloc(500, 3)],
-    ['made with another key', await forge(otherKey, 3, JSON.stringify({ v: 1, gen: 1, n: 3, lastOps: {}, state: richState() }))]];
+    ['made with another key', await forgeSealed(otherKey, 3, JSON.stringify({ v: 1, gen: 1, n: 3, lastOps: {}, state: richState() }))]];
   for (var t of tries) {
     P.hub.putVersion(3, t[1]);
     writes = P.hub.writes();
@@ -1610,6 +1617,70 @@ test('tampered, replayed and foreign files are refused and change nothing', asyn
   }
   await P.a.ev(ACT.answer('q1', true));
   await settled(P, 'afterwards');
+  await P.close();
+});
+
+test('damaged and replayed plain files are refused and change nothing', async function () {
+  var P = await pair();
+  await P.b.ev(ACT.answer('q0', true));
+  await ok(P.b);
+  await P.a.sync();
+  var before = canon(await P.a.disk()), v1 = P.hub.bytes(1), v2 = P.hub.bytes(2), notText = Buffer.from(v2);
+  notText[v2.indexOf('PLAINTEXT-MARKER')] = 0xff;
+  var tries = [['an old file under a new number', v2], ['the first file under a new number', v1], ['cut short', v2.subarray(0, v2.length - 9)],
+    ['empty', Buffer.alloc(0)], ['not text', notText], ['a sealed file under the plain name', await forgeSealed(P.code, 3, '{}')]];
+  for (var t of tries) {
+    P.hub.putVersion(3, Object.assign(Buffer.from(t[1]), { plain: true }));
+    var writes = P.hub.writes(), r = await P.a.sync();
+    check(t[0] + ': refused in plain words', /cannot use what is in it/.test(r), r);
+    eq(t[0] + ': nothing changed', canon(await P.a.disk()), before);
+    eq(t[0] + ': automatic sync stands still', (await P.a.status()).error, 'unusable');
+    eq(t[0] + ': nothing was sent', P.hub.writes(), writes);
+    P.hub.removeVersion(3);
+  }
+  await P.a.ev(ACT.answer('q1', true));
+  await settled(P, 'afterwards');
+  await P.close();
+});
+
+test('sealed versions of a build before format 2 still load: join, round, pairing code; what goes out is plain', async function () {
+  var P = await pair({ only1: true });
+  var env = await openVersion(P.hub, P.code, 1);
+  async function sealed(n, change) {
+    var e = JSON.parse(JSON.stringify(env));
+    e.n = n;
+    e.format = 1;
+    change(e.state);
+    P.hub.putVersion(n, await forgeSealed(P.code, n, JSON.stringify(e)));
+    eq('version ' + n + ' is a sealed file', P.hub.fileName(n), 'state.b64');
+  }
+  await sealed(2, function (st) { st.notes.old2 = { text: 'from an older build', updatedAt: iso(0) }; });
+  eq('a round takes it in', await P.a.sync(), 'ok');
+  eq('its note is here', (await P.a.live()).notes.old2.text, 'from an older build');
+  P.B = await device(2, P.hub);
+  P.b = await P.B.open();
+  // A complete code with another data key does not open a sealed version.
+  var got = JSON.parse(Buffer.from(P.code.split('.')[1], 'base64url').toString());
+  got[3] = Buffer.alloc(32, 7).toString('base64url');
+  var body = Buffer.from(JSON.stringify(got)).toString('base64url');
+  var sum = Buffer.from(await webcrypto.subtle.digest('SHA-256', Buffer.from(body))).toString('base64url').slice(0, 6);
+  await pasteCode(P.b, 'LS1.' + body + '.' + sum);
+  await P.b.until('!document.querySelector("#sync-error").hidden', 'the message');
+  check('a code with another key is refused', /could not be opened/.test(await P.b.text('#sync-error')), await P.b.text('#sync-error'));
+  eq('and nothing is stored', await P.b.ev('localStorage.getItem("life-studio-sync-config-v1")'), null);
+  await pasteCode(P.b, P.code);
+  await P.b.click('[data-sync="use"]');
+  await P.b.until('PGRE.sync.status().mode === "on"', 'device 2 to join over a sealed version');
+  await idle(P.b);
+  await P.b.go('#/');
+  await P.a.go('#/');
+  eq('device 2 has the note', (await P.b.live()).notes.old2.text, 'from an older build');
+  await P.b.ev(ACT.answer('q1', true));
+  await settled(P, 'after the sealed version');
+  var top = P.hub.versions().slice(-1)[0];
+  check('a new version was sent', top > 2, top);
+  eq('it is plain', P.hub.fileName(top), 'state.json');
+  eq('and holds the note', JSON.parse(P.hub.bytes(top).toString()).state.notes.old2.text, 'from an older build');
   await P.close();
 });
 
@@ -1805,7 +1876,7 @@ test('an empty repository on the first connection', async function () {
   await hub.close();
 });
 
-test('secrets and plain text never leave: requests, state, export, storage, console', async function () {
+test('secrets never leave, and an upload is plain study data only: requests, state, export, storage, console', async function () {
   var P = await pair();
   await P.a.ev(ACT.answer('q0', true));
   await P.a.ev(ACT.note('q7', 'PLAINTEXT-MARKER second'));
@@ -1825,8 +1896,11 @@ test('secrets and plain text never leave: requests, state, export, storage, cons
   var bodies = P.hub.requests.filter(function (q) { return /git\/blobs/.test(q.url) && q.method === 'POST'; });
   check('the uploads are there', bodies.length >= 2);
   bodies.forEach(function (q) {
-    var raw = Buffer.from(JSON.parse(q.body).content, 'base64').toString('latin1');
-    check('the uploaded bytes are not readable', !/PLAINTEXT|mechanics|lastOps/.test(raw));
+    var raw = Buffer.from(JSON.parse(q.body).content, 'base64').toString('utf8'), env = JSON.parse(raw);
+    check('an upload is readable study data', env.v === 1 && /PLAINTEXT-MARKER/.test(raw) && !!env.state.cards.c1);
+    check('no access key, data key or pairing code in an upload', raw.indexOf(token) === -1 && raw.indexOf(key) === -1 && raw.indexOf('LS1.') === -1);
+    eq('nothing that belongs to one device in an upload', DEVICE_KEYS.filter(function (k) { return k in env.state; })
+      .concat(DEVICE_SETTINGS.filter(function (k) { return k in env.state.settings; })), []);
   });
   var commits = P.hub.requests.filter(function (q) { return /git\/commits$/.test(q.url) && q.method === 'POST'; });
   commits.forEach(function (q) {
@@ -2488,8 +2562,9 @@ test('a version that opens but that this version of Life Studio cannot use: no w
   var P = await pair({ only1: true });
   var good = await openVersion(P.hub, P.code, 1);
   function reads(n) {
-    var sha = P.hub.refs.get(P.hub.ref(n));
-    return P.hub.requests.filter(function (q) { return q.method === 'GET' && q.url.indexOf('ref=' + sha) !== -1; }).length;
+    // A sealed version also costs one request that asks for state.json in vain.
+    var want = '/contents/' + P.hub.fileName(n) + '?ref=' + P.hub.refs.get(P.hub.ref(n));
+    return P.hub.requests.filter(function (q) { return q.method === 'GET' && q.url.indexOf(want) !== -1; }).length;
   }
   async function readAgain(n, once, what) {
     for (var i = 0; i < 100 && reads(n) <= once; i++) await sleep(50);
@@ -2509,7 +2584,7 @@ test('a version that opens but that this version of Life Studio cannot use: no w
     check(t[0] + ': it opened, but this version cannot use it', t === tries[0]
       // a newer format stops before the checks: the reason is in the test of the format
       ? /newer version of Life Studio wrote the synced data/.test(r) && /takes nothing in and sends nothing/.test(r)
-      : /opened with the key of this device/.test(r) && /cannot use what is in it/.test(r) &&
+      : /It was opened/.test(r) && /cannot use what is in it/.test(r) &&
         /updating Life Studio on this device and on your other devices may help/.test(r), r);
     check(t[0] + ': not called damaged', !/could not be opened|damaged/.test(r), r);
     var st = await P.a.status();
@@ -3083,6 +3158,6 @@ if (require.main === module) run();
 module.exports = {
   CASES: CASES, test: test, run: run, check: check, eq: eq, canon: canon, sleep: sleep, iso: iso, TODAY: TODAY,
   richState: richState, device: device, pair: pair, pasteCode: pasteCode, pairingCode: pairingCode,
-  ok: ok, idle: idle, keyOf: keyOf, forge: forge, openVersion: openVersion, synced: synced, ACT: ACT,
+  ok: ok, idle: idle, keyOf: keyOf, forge: forge, forgeSealed: forgeSealed, openVersion: openVersion, synced: synced, ACT: ACT,
   createMockHub: createMockHub
 };

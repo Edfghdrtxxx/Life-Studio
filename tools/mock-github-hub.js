@@ -3,7 +3,7 @@
    tests. It listens on 127.0.0.1 only and never talks to GitHub.
 
      GET    /repos/{o}/{r}/git/matching-refs/heads/v/      list, ETag, pages
-     GET    /repos/{o}/{r}/contents/state.b64?ref={sha}    raw bytes
+     GET    /repos/{o}/{r}/contents/state.json?ref={sha}   raw bytes (state.b64: a sealed version)
      POST   /repos/{o}/{r}/git/blobs | trees | commits | refs
      DELETE /repos/{o}/{r}/git/refs/heads/v/{n}
 
@@ -60,17 +60,19 @@ function createMockHub(opts) {
     }).filter(Boolean).sort(function (a, b) { return a - b; });
   };
   hub.ref = function (n) { return 'refs/heads/v/' + String(n).padStart(9, '0'); };
-  hub.bytes = function (n) {
+  function entryOf(n) {
     var c = hub.commits.get(hub.refs.get(hub.ref(n)));
-    var entry = c && hub.trees.get(c.tree)[0];
-    return entry ? hub.blobs.get(entry.sha) : null;
-  };
-  /* Put a version there directly, as another device (or an attacker) would. */
+    return c && hub.trees.get(c.tree)[0];
+  }
+  hub.bytes = function (n) { var e = entryOf(n); return e ? hub.blobs.get(e.sha) : null; };
+  hub.fileName = function (n) { var e = entryOf(n); return e ? e.path : null; };
+  /* Put a version there directly, as another device (or an attacker) would.
+     bytes.plain: a plain version (state.json), else a sealed one. */
   hub.putVersion = function (n, bytes) {
     var blob = sha1('blob' + crypto.randomBytes(8).toString('hex'));
     var tree = sha1('tree' + blob), commit = sha1('commit' + blob);
     hub.blobs.set(blob, Buffer.from(bytes));
-    hub.trees.set(tree, [{ path: 'state.b64', sha: blob }]);
+    hub.trees.set(tree, [{ path: bytes.plain ? 'state.json' : 'state.b64', sha: blob }]);
     hub.commits.set(commit, { tree: tree, parents: [] });
     snapshots.push(new Map(hub.refs));
     hub.refs.set(hub.ref(n), commit);
@@ -152,9 +154,9 @@ function createMockHub(opts) {
       if (req.headers['if-none-match'] === etag) return json(res, rec, 304, null, headers);
       return json(res, rec, 200, part, headers);
     }
-    if (req.method === 'GET' && path === '/contents/state.b64') {
+    if (req.method === 'GET' && (m = /^\/contents\/(state\.(?:json|b64))$/.exec(path))) {
       var commit = hub.commits.get(url.searchParams.get('ref'));
-      var entry = commit && (hub.trees.get(commit.tree) || []).find(function (t) { return t.path === 'state.b64'; });
+      var entry = commit && (hub.trees.get(commit.tree) || []).find(function (t) { return t.path === m[1]; });
       if (!entry) return json(res, rec, 404, { message: 'Not Found' });
       var bytes = hub.blobs.get(entry.sha);
       rec.status = 200;

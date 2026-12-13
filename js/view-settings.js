@@ -231,7 +231,7 @@ PGRE.views.settings = (function () {
   function syncHTML() {
     return '<div class="card" id="sync-card"><h2>Sync between devices</h2>' +
       '<p class="muted">Keeps your devices on the same progress through a private GitHub repository of yours. ' +
-        'The progress is encrypted on this device before it is sent; GitHub cannot read it.</p>' +
+        'The progress is stored there as plain text: whoever can open that repository can read it. Keep it private.</p>' +
       '<p id="sync-line" class="muted" role="status"></p>' +
       '<p id="sync-error" class="backup-warning" role="alert" hidden></p>' +
       '<div id="sync-body"></div>' +

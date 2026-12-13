@@ -1,10 +1,14 @@
 /* Sync between the user's own devices (Settings > Data > Sync between devices).
 
    A private GitHub repository is a dumb, versioned store ("the hub"). Version N
-   is one commit without parents that holds one file, state.b64, and the branch
+   is one commit without parents that holds one file, state.json, and the branch
    v/<N> points to it. Creating the branch v/<N+1> is the compare-and-swap: only
    one device can do it, the other one pulls, merges and tries again. The file
-   is gzip, then AES-256-GCM with a key only the paired devices have.
+   is plain JSON text: whoever can read the repository can read the study data.
+   A version of a build before format 2 holds state.b64 instead (gzip, then
+   AES-256-GCM with a key only the paired devices have). It is still read, never
+   written. The name differs on purpose: a build that knows only state.b64 finds
+   no file in a plain version, so it waits, sends nothing and offers no way out.
 
    The merge itself is js/sync-merge.js. What this device last agreed on with
    the hub is store.state._sync, inside the state, so that the study data and
@@ -108,10 +112,6 @@ PGRE.sync = (function () {
   function fromUrl64(text) { return fromB64(text.replace(/-/g, '+').replace(/_/g, '/')); }
   function utf8(text) { return new TextEncoder().encode(text); }
 
-  function gzip(text) {
-    var stream = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
-    return new Response(stream).arrayBuffer().then(function (buf) { return new Uint8Array(buf); });
-  }
   /* A small file can unpack to gigabytes: stop reading at the cap. */
   function gunzip(bytes) {
     var reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
@@ -131,51 +131,50 @@ PGRE.sync = (function () {
     return next();
   }
 
-  /* The version number is bound to the ciphertext: an old file put back under
-     a new number does not open. */
+  /* Sealed files only: the version number is bound to the ciphertext, so an
+     old file put back under a new number does not open. In a plain file the
+     number inside the envelope says so (checkEnvelope). */
   function bound(n) { return utf8('life-studio-sync:v1:' + n); }
 
-  function seal(env) {
-    return gzip(JSON.stringify(env)).then(function (plain) {
-      var iv = randomBytes(12);
-      return crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv, additionalData: bound(env.n) }, sec.key, plain)
-        .then(function (ct) {
-          var out = new Uint8Array(12 + ct.byteLength);
-          out.set(iv, 0);
-          out.set(new Uint8Array(ct), 12);
-          return out;
-        });
-    });
-  }
-
-  /* Only a failure of AES-GCM itself says that the bytes do not open with this
-     key. Past it the version opened, and a failure says that this build cannot
-     use what is in it: written by a newer or an older build, perhaps. */
-  function unseal(bytes, n, key) {
+  /* file: { plain, bytes } (fetchFile). A plain file needs no key. Of a sealed
+     one, only a failure of AES-GCM itself says that the bytes do not open with
+     this key. Past it the version opened, and a failure says that this build
+     cannot use what is in it: written by a newer or an older build, perhaps. */
+  function unseal(file, n, key) {
+    var bytes = file.bytes;
+    if (file.plain) return readEnvelope(Promise.resolve().then(function () { return plainText(bytes); }), n);
     var broken = 'The synced data could not be opened with the key of this device: it was damaged or changed, ' +
       'or it belongs to another pairing. Nothing was changed on this device.';
     if (bytes.length < 29) return Promise.reject(stop('decrypt', broken));
     return crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(0, 12), additionalData: bound(n) },
-      key, bytes.subarray(12)).then(function (plain) {
-      return gunzip(new Uint8Array(plain)).then(function (text) {
-        return JSON.parse(text);
-      }).catch(function (e) {
-        throw e && e.sync ? e : unusable('The synced data is not a study state this app can use (it cannot be unpacked or read).', true);
-      }).then(function (env) {
-        // A version that names a newer data format: its rules may not be the
-        // rules of this build, even where its checks pass. This build takes
-        // nothing in and sends nothing until it is updated.
-        var format = writerFormat(env);
-        if (format !== null && format > M.FORMAT) throw newer(format);
-        try { checkEnvelope(env, n); } catch (e) { e.format = format; throw e; }
-        return env;
-      });
+      key, bytes.subarray(12)).then(function (packed) {
+      return readEnvelope(gunzip(new Uint8Array(packed)), n);
     }, function () {
       throw stop('decrypt', broken);
     });
   }
+  function plainText(bytes) {
+    if (bytes.length > MAX_UNPACKED) throw unusable('The synced data is larger than this app accepts (20 MB).', true);
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  }
+  /* reading: a promise of the text. */
+  function readEnvelope(reading, n) {
+    return reading.then(function (text) {
+      return JSON.parse(text);
+    }).catch(function (e) {
+      throw e && e.sync ? e : unusable('The synced data is not a study state this app can use (it cannot be unpacked or read).', true);
+    }).then(function (env) {
+      // A version that names a newer data format: its rules may not be the
+      // rules of this build, even where its checks pass. This build takes
+      // nothing in and sends nothing until it is updated.
+      var format = writerFormat(env);
+      if (format !== null && format > M.FORMAT) throw newer(format);
+      try { checkEnvelope(env, n); } catch (e) { e.format = format; throw e; }
+      return env;
+    });
+  }
   function unusable(first, opened) {
-    return stop('unusable', first + (opened ? ' It opened with the key of this device, but this version of Life Studio ' +
+    return stop('unusable', first + (opened ? ' It was opened, but this version of Life Studio ' +
       'cannot use what is in it.' : '') + ' It may come from a newer or an older version of Life Studio: updating ' +
       'Life Studio on this device and on your other devices may help. Nothing was changed on this device.');
   }
@@ -513,6 +512,22 @@ PGRE.sync = (function () {
   }
   function top(versions) { return versions.length ? versions[versions.length - 1] : { n: 0, sha: '' }; }
 
+  /* The file of one version: state.json (plain), else state.b64 (sealed, from a
+     build before format 2). opts: { where, token } while a device connects. */
+  function fetchFile(version, opts) {
+    function get(name) {
+      return call('GET', '/contents/' + name + '?ref=' + version.sha,
+        { raw: true, allow: [404], where: opts && opts.where, token: opts && opts.token }).then(function (r) {
+        if (r.status !== 404 && !r.bytes) throw odd();
+        return r.status === 404 ? null : { plain: name === 'state.json', bytes: r.bytes };
+      });
+    }
+    return get('state.json').then(function (file) { return file || get('state.b64'); }).then(function (file) {
+      if (!file) throw wait('gone', 'The newest synced version changed while it was read. Sync tries again by itself.');
+      return file;
+    });
+  }
+
   /* Read, open and check one version. Changes nothing. A version that did
      not open with the key is not read again: the same commit holds the same
      bytes. One that opened but could not be used is read again: the build may
@@ -521,10 +536,8 @@ PGRE.sync = (function () {
   function pull(version, below) {
     if (pulled && pulled.n === version.n && pulled.sha === version.sha) return Promise.resolve(pulled);
     if (unreadable && unreadable.n === version.n && unreadable.sha === version.sha) return Promise.reject(unreadable.e);
-    return call('GET', '/contents/state.b64?ref=' + version.sha, { raw: true, allow: [404] }).then(function (r) {
-      if (r.status === 404) throw wait('gone', 'The newest synced version changed while it was read. Sync tries again by itself.');
-      if (!r.bytes) throw odd();
-      return unseal(r.bytes, version.n, sec.key);
+    return fetchFile(version).then(function (file) {
+      return unseal(file, version.n, sec.key);
     }).then(function (env) {
       pulled = { n: version.n, sha: version.sha, env: env };
       if (env.gen > maxGen) maxGen = env.gen;
@@ -548,7 +561,7 @@ PGRE.sync = (function () {
       return r.data.sha;
     }
     return call('POST', '/git/blobs', { body: { content: toB64(bytes), encoding: 'base64' } }).then(function (r) {
-      return call('POST', '/git/trees', { body: { tree: [{ path: 'state.b64', mode: '100644', type: 'blob', sha: sha(r) }] } });
+      return call('POST', '/git/trees', { body: { tree: [{ path: 'state.json', mode: '100644', type: 'blob', sha: sha(r) }] } });
     }).then(function (r) {
       // A neutral name: without it GitHub writes the account's own into the commit.
       var who = { name: 'sync', email: 'sync@example.invalid' };
@@ -811,7 +824,7 @@ PGRE.sync = (function () {
     var pending = { op: op, n: at.n + 1, gen: at.gen, sha: '', base: M.extractBase(snap), ops: ops };
     var env = { v: 1, format: M.FORMAT, gen: pending.gen, n: pending.n, lastOps: ops, state: snap };
     if (at.rescue) env.rescue = true;   // see takeOver
-    return seal(env).then(upload).then(function (sha) {
+    return upload(utf8(JSON.stringify(env))).then(function (sha) {
       unchanged(s);
       pending.sha = sha;
       var next = M.clone(meta());
@@ -1209,11 +1222,12 @@ PGRE.sync = (function () {
         }
         return listWith(c).then(function (versions) {
           if (!versions.length) return null;
-          // The key must open what is there, before it replaces anything here.
+          // What is there must open, before the keys replace anything here. A
+          // plain version opens without the data key: nothing proves that key then.
           return Promise.all([
             crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']),
-            call('GET', '/contents/state.b64?ref=' + top(versions).sha, { raw: true, where: c, token: c.token })
-          ]).then(function (r) { return unseal(r[1].bytes || new Uint8Array(0), top(versions).n, r[0]); });
+            fetchFile(top(versions), { where: c, token: c.token })
+          ]).then(function (r) { return unseal(r[1], top(versions).n, r[0]); });
         }).then(function () {
           var id = old ? old.id : randomId();
           return keepSecrets(id, raw, false, c.token).then(function () {

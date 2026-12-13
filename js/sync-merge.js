@@ -960,7 +960,7 @@ PGRE.syncMerge = (function () {
      every device. node tools/test-sync-format.js fails until the number is
      raised. A change to how a version is sealed or packed, or to a size cap, is
      not protected by this number: an older build cannot read the envelope. */
-  var FORMAT = 1;
+  var FORMAT = 2;
 
   function scan(root) {
     var stack = [[root, 0]], nodes = 0;

@@ -65,7 +65,8 @@ var SCHEME = 3;
 var HISTORY = [
   { format: 1, fingerprint: '663beaf7ac4be112' },   // scheme 1
   { format: 1, scheme: 2, fingerprint: '4144a7a8b71cd244' },
-  { format: 1, scheme: 3, fingerprint: '8e5d7fc55ea96728' }
+  { format: 1, scheme: 3, fingerprint: '8e5d7fc55ea96728' },
+  { format: 2, scheme: 3, fingerprint: 'd99dceae54da5758' }
 ];
 
 var passed = 0, failed = 0;
